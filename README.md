@@ -208,7 +208,7 @@ bash tests/e2e_acme_real.sh
 - [M1 阶段完成情况（历史归档）](docs/m1-completion-plan.md)
 - [跨语言性能基准规范](docs/benchmark-spec.md)
 
-自研客户端已独立为单独仓库（McloudClient），其设计与交接文档随客户端仓库维护，不在本仓库。
+自研客户端已独立为单独仓库（MClash），其设计与交接文档随客户端仓库维护，不在本仓库。
 
 ## 说明
 

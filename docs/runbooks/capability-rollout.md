@@ -25,7 +25,7 @@
    - 验证服务、监听、现有 WS 客户端无回归。
 
 4. **客户端发布**
-   - 发布支持 capability 的 McloudClient。
+   - 发布支持 capability 的 MClash。
    - 采集有效令牌请求比例。
 
 5. **optional 灰度**

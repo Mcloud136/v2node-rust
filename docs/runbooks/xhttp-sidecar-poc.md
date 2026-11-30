@@ -48,4 +48,4 @@ Xray Client → Cloudflare → Tunnel → 回环 Xray XHTTP Inbound
 - 不得为通过 PoC 关闭 Rust 节点 VLESS Encryption。
 - 不得把 sidecar 监听暴露到公网。
 - 不得在身份与记账未验证前得出生产性能结论。
-- 不得用 Xray Client 的结果宣称 McloudClient 已支持 XHTTP/H3。
+- 不得用 Xray Client 的结果宣称 MClash 已支持 XHTTP/H3。

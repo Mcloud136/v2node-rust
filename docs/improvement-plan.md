@@ -104,7 +104,7 @@ cargo clippy --workspace --all-targets --message-format=short \
 
 > **用户决策（2026-11-14）**：
 > 1. **ACME 非强制项**，A1/A2/A3/A5 全部延后，不作为 M1 关闭条件；生产维持 `cert_mode=none`。
-> 2. **加密保持启用，不为老客户端做兼容**；兼容性由后续**自研客户端**（McloudClient，复用 `v2node-proto`）解决。B7 降级为可选观测项。
+> 2. **加密保持启用，不为老客户端做兼容**；兼容性由后续**自研客户端**（最初为 McloudClient，2026-11-30 起生产目标改为 MClash，复用 `v2node-proto`）解决。B7 降级为可选观测项。
 > 3. 其余按本计划建议推进（轨道 B 自主项优先）。
 
 ### 2.1 三条并行轨道
