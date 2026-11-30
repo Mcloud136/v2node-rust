@@ -1,9 +1,10 @@
 # ADR：XHTTP/H3 Sidecar PoC 与原生迁移门槛
 
-- 状态：Proposed
+- 状态：Accepted（仅批准隔离 PoC；当前回环结果为 No-Go）
 - 日期：2026-11-30
 - 范围：客户端到 Cloudflare 入口的传输演进
 - 决策：先做隔离 sidecar PoC；身份、记账和流式兼容未通过前，不进入生产迁移
+- 第一阶段证据：`docs/benchmark-results/2026-11-30-xhttp-loopback-poc.md`
 
 ## 背景
 
