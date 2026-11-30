@@ -23,8 +23,9 @@ use crate::xray_sync::XrayApi;
 use generated::xray::{
     app::{
         proxyman::command::{
-            AddOutboundRequest, AddUserOperation, AlterInboundRequest, RemoveOutboundRequest,
-            RemoveUserOperation, handler_service_client::HandlerServiceClient,
+            AddOutboundRequest, AddUserOperation, AlterInboundRequest, GetInboundUserRequest,
+            RemoveOutboundRequest, RemoveUserOperation,
+            handler_service_client::HandlerServiceClient,
         },
         router::{
             Config as RouterConfig, RoutingRule,
@@ -92,6 +93,14 @@ impl XrayApi for XrayGrpcApi {
         encryption: &str,
     ) -> Result<()> {
         let mut client = self.handler.clone();
+        if let Err(error) = client
+            .remove_outbound(RemoveOutboundRequest {
+                tag: tag.to_owned(),
+            })
+            .await
+        {
+            tracing::debug!(tag, error = %error, "xray outbound absent before upsert");
+        }
         client
             .add_outbound(add_outbound_request(tag, uuid, bridge_port, encryption)?)
             .await
@@ -112,6 +121,14 @@ impl XrayApi for XrayGrpcApi {
 
     async fn add_routing(&self, tag: &str, email: &str, outbound_tag: &str) -> Result<()> {
         let mut client = self.routing.clone();
+        if let Err(error) = client
+            .remove_rule(RemoveRuleRequest {
+                rule_tag: tag.to_owned(),
+            })
+            .await
+        {
+            tracing::debug!(tag, error = %error, "xray routing rule absent before upsert");
+        }
         client
             .add_rule(add_rule_request(tag, email, outbound_tag))
             .await
@@ -132,6 +149,12 @@ impl XrayApi for XrayGrpcApi {
 
     async fn add_inbound_user(&self, email: &str, uuid: Uuid) -> Result<()> {
         let mut client = self.handler.clone();
+        if let Err(error) = client
+            .alter_inbound(remove_user_request(&self.inbound_tag, email))
+            .await
+        {
+            tracing::debug!(email, error = %error, "xray user absent before upsert");
+        }
         client
             .alter_inbound(add_user_request(&self.inbound_tag, email, uuid)?)
             .await
@@ -146,6 +169,32 @@ impl XrayApi for XrayGrpcApi {
             .await
             .context("xray remove inbound user")?;
         Ok(())
+    }
+
+    async fn inbound_users_count(&self, inbound_tag: &str) -> Result<u64> {
+        let mut client = self.handler.clone();
+        let response = client
+            .get_inbound_users_count(GetInboundUserRequest {
+                tag: inbound_tag.to_owned(),
+                email: String::new(),
+            })
+            .await
+            .context("xray get_inbound_users_count")?
+            .into_inner();
+        u64::try_from(response.count).context("xray inbound user count is negative")
+    }
+
+    async fn inbound_users(&self, inbound_tag: &str) -> Result<Vec<String>> {
+        let mut client = self.handler.clone();
+        let response = client
+            .get_inbound_users(GetInboundUserRequest {
+                tag: inbound_tag.to_owned(),
+                email: String::new(),
+            })
+            .await
+            .context("xray get_inbound_users")?
+            .into_inner();
+        Ok(response.users.into_iter().map(|user| user.email).collect())
     }
 }
 

@@ -150,9 +150,7 @@ cat > "$DIR/xray-server.json" <<EOF
       "port": $XHTTP_PORT,
       "protocol": "vless",
       "settings": {
-        "clients": [
-          {"id": "99999999-9999-9999-9999-999999999999", "email": "dummy", "flow": ""}
-        ],
+        "clients": [],
         "decryption": "$xray_decryption"
       },
       "streamSettings": {"network": "xhttp", "security": "none", "xhttpSettings": {"path": "/xhttp", "mode": "$MODE"}}
@@ -225,7 +223,8 @@ python3 "$HTTP" "$HTTP_PORT" > "$DIR/http.out" 2>&1 &
 pids+=($!)
 
 "$XRAY" run -c "$DIR/xray-server.json" > "$DIR/xray-server.out" 2>&1 &
-pids+=($!)
+xray_server_pid=$!
+pids+=($xray_server_pid)
 for _ in $(seq 1 60); do
   if python3 -c "import socket; socket.create_connection(('127.0.0.1', $API_PORT), 0.2).close()" 2>/dev/null \
      && python3 -c "import socket; socket.create_connection(('127.0.0.1', $XHTTP_PORT), 0.2).close()" 2>/dev/null; then
@@ -293,6 +292,42 @@ expect_fail() {
 expect_fail "$SOCKS_WRONG_UUID" wrong-uuid
 expect_fail "$SOCKS_WRONG_ENC" wrong-encryption
 expect_fail "$SOCKS_WRONG_PATH" wrong-path
+
+echo "Restarting Xray sidecar to verify rebuild"
+kill "$xray_server_pid"
+wait "$xray_server_pid" 2>/dev/null || true
+"$XRAY" run -c "$DIR/xray-server.json" > "$DIR/xray-server-restart.out" 2>&1 &
+xray_server_pid=$!
+pids+=($xray_server_pid)
+for _ in $(seq 1 100); do
+  if python3 -c "import socket; socket.create_connection(('127.0.0.1', $API_PORT), 0.2).close()" 2>/dev/null \
+     && python3 -c "import socket; socket.create_connection(('127.0.0.1', $XHTTP_PORT), 0.2).close()" 2>/dev/null; then
+    break
+  fi
+  sleep 0.1
+done
+for _ in $(seq 1 100); do
+  grep -q "xray inbound user set differs; rebuilding" "$DIR/node.log" && break
+  sleep 0.2
+done
+grep -q "xray inbound user set differs; rebuilding" "$DIR/node.log" || fail "Rust did not rebuild after Xray restart"
+sleep 2
+for spec in "A $SOCKS_A" "B $SOCKS_B"; do
+  set -- $spec
+  name=$1
+  socks=$2
+  ok=0
+  for _ in $(seq 1 5); do
+    if curl -s --max-time 30 --socks5-hostname "127.0.0.1:$socks" "http://127.0.0.1:$HTTP_PORT/" -o "$DIR/get-restart-$name.bin"; then
+      ok=1
+      break
+    fi
+    sleep 1
+  done
+  [ "$ok" = 1 ] || fail "GET after Xray restart failed for $name"
+  cmp -s "$DIR/expect-get" "$DIR/get-restart-$name.bin" || fail "GET after Xray restart mismatch for $name"
+done
+echo "XHTTP_RESTART_REBUILD_OK"
 
 sleep 4
 python3 - "$DIR/reports.log" <<'PY'

@@ -192,6 +192,8 @@ impl UserSpec {
 /// a missing object must not fail. The real implementation talks to the
 /// loopback Xray API; tests use an in-memory fake.
 pub trait XrayApi {
+    /// Upsert an outbound; implementations remove any object with the same tag
+    /// first so replaying the user set after an Xray restart is safe.
     async fn add_outbound(
         &self,
         tag: &str,
@@ -202,8 +204,11 @@ pub trait XrayApi {
     async fn remove_outbound(&self, tag: &str) -> anyhow::Result<()>;
     async fn add_routing(&self, tag: &str, email: &str, outbound_tag: &str) -> anyhow::Result<()>;
     async fn remove_routing(&self, tag: &str) -> anyhow::Result<()>;
+    /// Upsert an inbound user; implementations remove the email first.
     async fn add_inbound_user(&self, email: &str, uuid: Uuid) -> anyhow::Result<()>;
     async fn remove_inbound_user(&self, email: &str) -> anyhow::Result<()>;
+    async fn inbound_users_count(&self, inbound_tag: &str) -> anyhow::Result<u64>;
+    async fn inbound_users(&self, inbound_tag: &str) -> anyhow::Result<Vec<String>>;
 }
 
 pub struct XraySync<A> {
@@ -214,6 +219,11 @@ impl<A: XrayApi> XraySync<A> {
     #[must_use]
     pub fn new(api: A) -> Self {
         Self { api }
+    }
+
+    #[must_use]
+    pub fn api(&self) -> &A {
+        &self.api
     }
 
     pub async fn ensure_user(
@@ -490,6 +500,14 @@ mod tests {
 
         async fn remove_inbound_user(&self, email: &str) -> anyhow::Result<()> {
             self.record(format!("remove-user:{email}"))
+        }
+
+        async fn inbound_users_count(&self, _inbound_tag: &str) -> anyhow::Result<u64> {
+            Ok(0)
+        }
+
+        async fn inbound_users(&self, _inbound_tag: &str) -> anyhow::Result<Vec<String>> {
+            Ok(Vec::new())
         }
     }
 

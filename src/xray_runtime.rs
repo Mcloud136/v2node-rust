@@ -1,7 +1,7 @@
 //! Per-node runtime that mirrors the panel user set into the local Xray sidecar.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::{
     panel::{EncryptionSettings, NodeInfo, UserInfo},
     xray_api::{XrayApiConfig, XrayGrpcApi},
-    xray_sync::{SyncRecord, UserSpec, XrayApi, XraySync},
+    xray_sync::{SyncRecord, SyncState, UserSpec, XrayApi, XraySync},
 };
 
 pub struct XrayRuntime<A: XrayApi> {
@@ -22,6 +22,7 @@ pub struct XrayRuntime<A: XrayApi> {
     records: Mutex<HashMap<Uuid, SyncRecord>>,
     bridge_port: u16,
     encryption: String,
+    inbound_tag: String,
     generation: AtomicU64,
 }
 
@@ -46,23 +47,24 @@ impl XrayRuntime<XrayGrpcApi> {
         };
         let api = XrayGrpcApi::connect(XrayApiConfig {
             endpoint,
-            inbound_tag,
+            inbound_tag: inbound_tag.clone(),
             timeout: Duration::from_secs(5),
         })
         .await
         .context("connect xray api")?;
         let encryption = outbound_encryption(node)?;
-        Ok(Self::new(api, bridge.port, encryption))
+        Ok(Self::new(api, bridge.port, encryption, inbound_tag))
     }
 }
 
 impl<A: XrayApi> XrayRuntime<A> {
-    pub fn new(api: A, bridge_port: u16, encryption: String) -> Self {
+    pub fn new(api: A, bridge_port: u16, encryption: String, inbound_tag: String) -> Self {
         Self {
             sync: XraySync::new(api),
             records: Mutex::new(HashMap::new()),
             bridge_port,
             encryption,
+            inbound_tag,
             generation: AtomicU64::new(0),
         }
     }
@@ -82,6 +84,7 @@ impl<A: XrayApi> XrayRuntime<A> {
         }
 
         let mut records = self.records.lock().await;
+        self.rebuild_if_needed(&mut records, &wanted).await?;
         let stale: Vec<Uuid> = records
             .keys()
             .filter(|uuid| !wanted.contains_key(*uuid))
@@ -117,6 +120,60 @@ impl<A: XrayApi> XrayRuntime<A> {
                 .ensure_user(record, &spec, generation)
                 .await
                 .with_context(|| format!("sync xray user {user_id}"))?;
+        }
+        Ok(())
+    }
+
+    /// Xray keeps API-created users in memory, so a sidecar restart empties the
+    /// inbound while our records still look Active. Compare the live count on
+    /// every poll and replay the whole user set when it diverges.
+    async fn rebuild_if_needed(
+        &self,
+        records: &mut HashMap<Uuid, SyncRecord>,
+        wanted: &HashMap<Uuid, i32>,
+    ) -> Result<()> {
+        let expected = records
+            .values()
+            .filter(|record| record.state == SyncState::Active)
+            .count();
+        let actual = self
+            .sync
+            .api()
+            .inbound_users_count(&self.inbound_tag)
+            .await
+            .context("query xray inbound user count")?;
+        if actual == u64::try_from(expected).unwrap_or(u64::MAX) {
+            return Ok(());
+        }
+        warn!(
+            expected,
+            actual, "xray inbound user set differs; rebuilding"
+        );
+        let wanted_emails: HashSet<String> =
+            wanted.values().map(|id| format!("user:{id}")).collect();
+        match self.sync.api().inbound_users(&self.inbound_tag).await {
+            Ok(emails) => {
+                for email in emails {
+                    if wanted_emails.contains(&email) {
+                        continue;
+                    }
+                    if let Err(error) = self.sync.api().remove_inbound_user(&email).await {
+                        warn!(%email, error = %error, "remove stale xray user failed");
+                    }
+                }
+            }
+            Err(error) => warn!(error = %error, "list xray inbound users failed"),
+        }
+        let mut previous: Vec<SyncRecord> = records.values().cloned().collect();
+        records.clear();
+        for record in &mut previous {
+            if let Err(error) = self.sync.disable_user(record).await {
+                warn!(
+                    user = record.user_id,
+                    error = %error,
+                    "disable xray user during rebuild failed"
+                );
+            }
         }
         Ok(())
     }
@@ -176,6 +233,7 @@ mod tests {
     #[derive(Clone, Default)]
     struct FakeApi {
         calls: Arc<StdMutex<Vec<String>>>,
+        emails: Arc<StdMutex<Vec<String>>>,
     }
 
     impl FakeApi {
@@ -185,6 +243,14 @@ mod tests {
 
         fn calls(&self) -> Vec<String> {
             self.calls.lock().unwrap().clone()
+        }
+
+        fn reset_users(&self) {
+            self.emails.lock().unwrap().clear();
+        }
+
+        fn seed_user(&self, email: &str) {
+            self.emails.lock().unwrap().push(email.to_owned());
         }
     }
 
@@ -222,12 +288,28 @@ mod tests {
 
         async fn add_inbound_user(&self, email: &str, _uuid: Uuid) -> anyhow::Result<()> {
             self.record(format!("add-user:{email}"));
+            let mut emails = self.emails.lock().unwrap();
+            if !emails.iter().any(|existing| existing == email) {
+                emails.push(email.to_owned());
+            }
             Ok(())
         }
 
         async fn remove_inbound_user(&self, email: &str) -> anyhow::Result<()> {
             self.record(format!("remove-user:{email}"));
+            self.emails
+                .lock()
+                .unwrap()
+                .retain(|existing| existing != email);
             Ok(())
+        }
+
+        async fn inbound_users_count(&self, _inbound_tag: &str) -> anyhow::Result<u64> {
+            Ok(self.emails.lock().unwrap().len() as u64)
+        }
+
+        async fn inbound_users(&self, _inbound_tag: &str) -> anyhow::Result<Vec<String>> {
+            Ok(self.emails.lock().unwrap().clone())
         }
     }
 
@@ -243,7 +325,8 @@ mod tests {
     #[tokio::test]
     async fn sync_adds_users_and_disables_missing() {
         let api = FakeApi::default();
-        let runtime = XrayRuntime::new(api.clone(), 22010, "none".to_owned());
+        let runtime =
+            XrayRuntime::new(api.clone(), 22010, "none".to_owned(), "xhttp-in".to_owned());
         let alpha = Uuid::from_u128(1);
         let beta = Uuid::from_u128(2);
         runtime
@@ -272,7 +355,8 @@ mod tests {
     #[tokio::test]
     async fn user_id_change_rebuilds_tags() {
         let api = FakeApi::default();
-        let runtime = XrayRuntime::new(api.clone(), 22010, "none".to_owned());
+        let runtime =
+            XrayRuntime::new(api.clone(), 22010, "none".to_owned(), "xhttp-in".to_owned());
         let alpha = Uuid::from_u128(3);
         runtime.sync_users(&[user(1, alpha)]).await.unwrap();
         runtime.sync_users(&[user(2, alpha)]).await.unwrap();
@@ -292,7 +376,8 @@ mod tests {
     #[tokio::test]
     async fn disable_all_clears_records() {
         let api = FakeApi::default();
-        let runtime = XrayRuntime::new(api.clone(), 22010, "none".to_owned());
+        let runtime =
+            XrayRuntime::new(api.clone(), 22010, "none".to_owned(), "xhttp-in".to_owned());
         runtime
             .sync_users(&[user(1, Uuid::from_u128(4))])
             .await
@@ -300,6 +385,41 @@ mod tests {
         runtime.disable_all().await.unwrap();
         assert!(runtime.records.lock().await.is_empty());
         assert!(api.calls().contains(&"remove-user:user:1".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn rebuilds_after_xray_restart() {
+        let api = FakeApi::default();
+        let runtime =
+            XrayRuntime::new(api.clone(), 22010, "none".to_owned(), "xhttp-in".to_owned());
+        let alpha = Uuid::from_u128(5);
+        runtime.sync_users(&[user(1, alpha)]).await.unwrap();
+        api.reset_users();
+        runtime.sync_users(&[user(1, alpha)]).await.unwrap();
+        let adds = api
+            .calls()
+            .iter()
+            .filter(|call| *call == "add-user:user:1")
+            .count();
+        assert_eq!(adds, 2);
+        let records = runtime.records.lock().await;
+        assert_eq!(records[&alpha].state, SyncState::Active);
+    }
+
+    #[tokio::test]
+    async fn rebuild_removes_stale_xray_users() {
+        let api = FakeApi::default();
+        let runtime =
+            XrayRuntime::new(api.clone(), 22010, "none".to_owned(), "xhttp-in".to_owned());
+        let alpha = Uuid::from_u128(6);
+        runtime.sync_users(&[user(1, alpha)]).await.unwrap();
+        api.reset_users();
+        api.seed_user("user:8");
+        api.seed_user("user:9");
+        runtime.sync_users(&[user(1, alpha)]).await.unwrap();
+        let calls = api.calls();
+        assert!(calls.contains(&"remove-user:user:8".to_owned()));
+        assert!(calls.contains(&"remove-user:user:9".to_owned()));
     }
 
     #[test]
