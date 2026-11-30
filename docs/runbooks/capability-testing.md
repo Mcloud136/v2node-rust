@@ -58,6 +58,13 @@ python3 tests/capability_token_reference.py
 
 ## 7 天 WS 基线
 
+采集契约：
+
+- 连续至少 7 天，从发布后首批真实用户开始计时；中断超过 1 天则重新计时。
+- 覆盖移动/联通/电信、4G/5G/Wi-Fi、IPv4/IPv6；缺失维度保留 `unknown` 并在报告中注明，不得用 `unknown` 替代覆盖结论。
+- 每日导出并保留原始 JSON；所有报告用同一工具链版本复算。
+- 未满足跨度或覆盖时，不得据此给出迁移、性能或优化结论。
+
 MClash 导出 JSON 可使用单个 `ConnectionMetricsSnapshot`、`{"records": [...]}` 或记录数组。每条记录至少包含 UTC 时间（MClash 使用 `timestamp_ms` 毫秒；也接受秒级 `timestamp` 或 ISO `recorded_at`）、`client_version`、`connect_result`，并按可得性包含 `access_network=wifi/cellular/ethernet/unknown`、`radio=4g/5g/unknown`、`carrier=mobile/unicom/telecom/unknown`、`address_family=ipv4/ipv6`、六阶段耗时、`ech_status` 与 `alpn`。
 
 ```bash
