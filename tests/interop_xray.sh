@@ -16,9 +16,7 @@ HOST=hk2.wxmuma.cc.cd
 PADDING=100-111-1111.75-0-111.50-0-3333
 
 cleanup_test_procs() {
-  pkill -x v2node-rust 2>/dev/null || true
-  pkill -x xray 2>/dev/null || true
-	for pid in $(ss -lntp 2>/dev/null | grep -E '127\.0\.0\.1:(181|182|201)[0-9][0-9]' | awk -F'pid=' '{print $2}' | cut -d',' -f1 | sort -u); do
+	for pid in $(ss -lntp 2>/dev/null | grep -E '127\.0\.0\.1:(109|181|182|201)[0-9][0-9]' | awk -F'pid=' '{print $2}' | cut -d',' -f1 | sort -u); do
     kill "$pid" 2>/dev/null || true
   done
 }
