@@ -40,6 +40,19 @@ pub async fn serve<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    serve_with_options(stream, early_data, client_ip, context, true).await
+}
+
+pub async fn serve_with_options<S>(
+    stream: S,
+    early_data: Option<Vec<u8>>,
+    client_ip: IpAddr,
+    context: Arc<VlessContext>,
+    allow_udp: bool,
+) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let stream = PrefixedIo::new(stream, early_data.unwrap_or_default());
     if let Some(encryption) = context.encryption.clone() {
         let handshake_timeout =
@@ -48,7 +61,7 @@ where
             .await
             .map_err(|_| anyhow!("VLESS encryption handshake timeout"))?
             .context("VLESS encryption handshake")?;
-        let result = serve_plain(app, client_ip, context.clone()).await;
+        let result = serve_plain(app, client_ip, context.clone(), allow_udp).await;
         let drain = Duration::from_secs(context.runtime.drain_timeout_secs.max(1));
         let mut pump = pump;
         if timeout(drain, &mut pump).await.is_err() {
@@ -56,7 +69,7 @@ where
         }
         result
     } else {
-        serve_plain(stream, client_ip, context).await
+        serve_plain(stream, client_ip, context, allow_udp).await
     }
 }
 
@@ -64,6 +77,7 @@ async fn serve_plain<S>(
     stream: S,
     client_ip: IpAddr,
     context: Arc<VlessContext>,
+    allow_udp: bool,
 ) -> Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -115,7 +129,7 @@ where
             )
             .await
         }
-        2 => {
+        2 if allow_udp => {
             relay_udp(
                 &mut reader,
                 &mut writer,
@@ -129,6 +143,7 @@ where
             )
             .await
         }
+        2 => bail!("VLESS UDP is not supported on the XHTTP bridge"),
         other => bail!("unsupported VLESS command {other}"),
     }
 }

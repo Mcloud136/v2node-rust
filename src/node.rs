@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 use crate::{
     acme::AcmeManager,
+    bridge::{BridgeConfig, BridgeListener},
     config::{AppConfig, NodeConfig, RuntimeConfig},
     encryption::EncryptionServer,
     listener::{ListenerConfig, NodeListener},
@@ -29,11 +30,85 @@ use crate::{
     vless::VlessContext,
 };
 
+enum ActiveListener {
+    Ws(NodeListener),
+    Bridge(BridgeListener),
+}
+
+impl ActiveListener {
+    async fn wait(self) {
+        match self {
+            Self::Ws(listener) => listener.wait().await,
+            Self::Bridge(listener) => listener.wait().await,
+        }
+    }
+}
+
+enum ListenerPlan {
+    Ws(Arc<ListenerConfig>),
+    Bridge(Arc<BridgeConfig>),
+}
+
 struct ListenerSlot {
-    listener: NodeListener,
+    listener: ActiveListener,
     token: CancellationToken,
-    config: Arc<ListenerConfig>,
+    plan: ListenerPlan,
     context: Arc<VlessContext>,
+}
+
+fn listener_plan(
+    info: &NodeInfo,
+    runtime: &RuntimeConfig,
+    tls: &TlsManager,
+    connection_limit: Option<Arc<Semaphore>>,
+) -> Result<ListenerPlan> {
+    if info.is_xhttp() {
+        Ok(ListenerPlan::Bridge(Arc::new(BridgeConfig::from_node(
+            info,
+            connection_limit,
+        )?)))
+    } else {
+        Ok(ListenerPlan::Ws(Arc::new(ListenerConfig::from_node(
+            info,
+            runtime,
+            tls,
+            connection_limit,
+        )?)))
+    }
+}
+
+async fn start_listener(
+    plan: &ListenerPlan,
+    context: Arc<VlessContext>,
+    token: CancellationToken,
+) -> Result<ActiveListener> {
+    match plan {
+        ListenerPlan::Ws(config) => NodeListener::start(config.clone(), context, token)
+            .await
+            .map(ActiveListener::Ws),
+        ListenerPlan::Bridge(config) => BridgeListener::start(config.clone(), context, token)
+            .await
+            .map(ActiveListener::Bridge),
+    }
+}
+
+fn inherit_capability_state(plan: ListenerPlan, previous: &ListenerPlan) -> ListenerPlan {
+    match (plan, previous) {
+        (ListenerPlan::Ws(config), ListenerPlan::Ws(previous)) => {
+            let mut rebound = (*config).clone();
+            rebound.inherit_capability_state(previous);
+            ListenerPlan::Ws(Arc::new(rebound))
+        }
+        (plan, _) => plan,
+    }
+}
+
+fn same_semaphore(left: &Option<Arc<Semaphore>>, right: &Option<Arc<Semaphore>>) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 pub struct NodeRuntime {
@@ -86,23 +161,18 @@ impl NodeRuntime {
             encryption,
             cancel: cancel.clone(),
         });
-        let listener_config = Arc::new(ListenerConfig::from_node(
+        let plan = listener_plan(
             &node_info.load_full(),
             &runtime,
             &tls,
             connection_limit.clone(),
-        )?);
+        )?;
         let listener_token = cancel.child_token();
-        let listener = NodeListener::start(
-            listener_config.clone(),
-            vless_context.clone(),
-            listener_token.clone(),
-        )
-        .await?;
+        let listener = start_listener(&plan, vless_context.clone(), listener_token.clone()).await?;
         let listener_slot = Arc::new(Mutex::new(Some(ListenerSlot {
             listener,
             token: listener_token,
-            config: listener_config,
+            plan,
             context: vless_context,
         })));
         let mut reporter = TrafficReporter::new(
@@ -175,13 +245,8 @@ impl NodeRuntime {
                 return Err(error);
             }
         };
-        let listener_config = match ListenerConfig::from_node(
-            &info,
-            &runtime,
-            &self.tls,
-            connection_limit.clone(),
-        ) {
-            Ok(value) => Arc::new(value),
+        let plan = match listener_plan(&info, &runtime, &self.tls, connection_limit.clone()) {
+            Ok(value) => value,
             Err(error) => {
                 if let Err(restore_error) = self.tls.apply_node(&info, &self.runtime) {
                     warn!(node_id = self.node_id, error = %restore_error, "restore previous TLS config failed");
@@ -203,7 +268,7 @@ impl NodeRuntime {
         self.drain_traffic(Duration::from_secs(self.runtime.drain_timeout_secs.max(1)))
             .await;
 
-        if let Err(error) = self.apply_listener(listener_config, context).await {
+        if let Err(error) = self.apply_listener(plan, context).await {
             let current = self.node_info.load_full();
             if let Err(restore_error) = self.tls.apply_node(&current, &self.runtime) {
                 warn!(node_id = self.node_id, error = %restore_error, "restore previous TLS config failed");
@@ -230,52 +295,66 @@ impl NodeRuntime {
 
     async fn apply_listener(
         &mut self,
-        config: Arc<ListenerConfig>,
+        plan: ListenerPlan,
         context: Arc<VlessContext>,
     ) -> Result<()> {
         let mut slot = self.listener_slot.lock().await;
         let Some(existing) = slot.take() else {
             let token = self.cancel.child_token();
-            let listener =
-                NodeListener::start(config.clone(), context.clone(), token.clone()).await?;
+            let listener = start_listener(&plan, context.clone(), token.clone()).await?;
             *slot = Some(ListenerSlot {
                 listener,
                 token,
-                config,
+                plan,
                 context,
             });
             return Ok(());
         };
-        if existing.config.bind == config.bind && existing.config.backlog == config.backlog {
-            existing.listener.update(config.clone(), context.clone());
+        let same_plan = match (&existing.plan, &plan) {
+            (ListenerPlan::Ws(old), ListenerPlan::Ws(new)) => {
+                old.bind == new.bind && old.backlog == new.backlog
+            }
+            (ListenerPlan::Bridge(old), ListenerPlan::Bridge(new)) => {
+                old.bind == new.bind && same_semaphore(&old.connection_limit, &new.connection_limit)
+            }
+            _ => false,
+        };
+        if same_plan {
+            match (&existing.listener, &plan) {
+                (ActiveListener::Ws(listener), ListenerPlan::Ws(config)) => {
+                    listener.update(config.clone(), context.clone());
+                }
+                (ActiveListener::Bridge(listener), ListenerPlan::Bridge(_)) => {
+                    listener.update(context.clone());
+                }
+                _ => {}
+            }
             *slot = Some(ListenerSlot {
                 listener: existing.listener,
                 token: existing.token,
-                config,
+                plan,
                 context,
             });
             return Ok(());
         }
         existing.token.cancel();
         existing.listener.wait().await;
-        let mut rebound_config = (*config).clone();
-        rebound_config.inherit_capability_state(&existing.config);
-        let config = Arc::new(rebound_config);
+        let plan = inherit_capability_state(plan, &existing.plan);
         let token = self.cancel.child_token();
-        match NodeListener::start(config.clone(), context.clone(), token.clone()).await {
+        match start_listener(&plan, context.clone(), token.clone()).await {
             Ok(listener) => {
                 *slot = Some(ListenerSlot {
                     listener,
                     token,
-                    config,
+                    plan,
                     context,
                 });
                 Ok(())
             }
             Err(error) => {
                 let restore_token = self.cancel.child_token();
-                match NodeListener::start(
-                    existing.config.clone(),
+                match start_listener(
+                    &existing.plan,
                     existing.context.clone(),
                     restore_token.clone(),
                 )
@@ -285,7 +364,7 @@ impl NodeRuntime {
                         *slot = Some(ListenerSlot {
                             listener,
                             token: restore_token,
-                            config: existing.config,
+                            plan: existing.plan,
                             context: existing.context,
                         });
                         warn!(node_id = self.node_id, error = %error, "listener rebind failed; previous listener restored");
@@ -897,17 +976,12 @@ async fn apply_node_update(
             encryption,
             cancel: cancel.clone(),
         });
-        let config = Arc::new(ListenerConfig::from_node(
-            &info,
-            runtime,
-            tls,
-            connection_limit,
-        )?);
-        Ok((context, config))
+        let plan = listener_plan(&info, runtime, tls, connection_limit)?;
+        Ok((context, plan))
     });
     let result = match prepared {
-        Ok((context, config)) => {
-            apply_listener_update(node_info, listener_slot, cancel, info, context, config).await
+        Ok((context, plan)) => {
+            apply_listener_update(node_info, listener_slot, cancel, info, context, plan).await
         }
         Err(error) => Err(error),
     };
@@ -925,16 +999,33 @@ async fn apply_listener_update(
     cancel: &CancellationToken,
     info: NodeInfo,
     context: Arc<VlessContext>,
-    config: Arc<ListenerConfig>,
+    plan: ListenerPlan,
 ) -> Result<()> {
     let mut slot = listener_slot.lock().await;
     if let Some(existing) = slot.take() {
-        if existing.config.bind == config.bind {
-            existing.listener.update(config.clone(), context.clone());
+        let same_plan = match (&existing.plan, &plan) {
+            (ListenerPlan::Ws(old), ListenerPlan::Ws(new)) => {
+                old.bind == new.bind && old.backlog == new.backlog
+            }
+            (ListenerPlan::Bridge(old), ListenerPlan::Bridge(new)) => {
+                old.bind == new.bind && same_semaphore(&old.connection_limit, &new.connection_limit)
+            }
+            _ => false,
+        };
+        if same_plan {
+            match (&existing.listener, &plan) {
+                (ActiveListener::Ws(listener), ListenerPlan::Ws(config)) => {
+                    listener.update(config.clone(), context.clone());
+                }
+                (ActiveListener::Bridge(listener), ListenerPlan::Bridge(_)) => {
+                    listener.update(context.clone());
+                }
+                _ => {}
+            }
             *slot = Some(ListenerSlot {
                 listener: existing.listener,
                 token: existing.token,
-                config,
+                plan,
                 context,
             });
             drop(slot);
@@ -944,16 +1035,14 @@ async fn apply_listener_update(
         }
         existing.token.cancel();
         existing.listener.wait().await;
-        let mut rebound_config = (*config).clone();
-        rebound_config.inherit_capability_state(&existing.config);
-        let config = Arc::new(rebound_config);
+        let plan = inherit_capability_state(plan, &existing.plan);
         let listener_token = cancel.child_token();
-        match NodeListener::start(config.clone(), context.clone(), listener_token.clone()).await {
+        match start_listener(&plan, context.clone(), listener_token.clone()).await {
             Ok(listener) => {
                 *slot = Some(ListenerSlot {
                     listener,
                     token: listener_token,
-                    config,
+                    plan,
                     context,
                 });
                 drop(slot);
@@ -964,18 +1053,13 @@ async fn apply_listener_update(
             Err(error) => {
                 warn!(error = %error, "new listener failed; restoring previous listener");
                 let token = cancel.child_token();
-                match NodeListener::start(
-                    existing.config.clone(),
-                    existing.context.clone(),
-                    token.clone(),
-                )
-                .await
+                match start_listener(&existing.plan, existing.context.clone(), token.clone()).await
                 {
                     Ok(listener) => {
                         *slot = Some(ListenerSlot {
                             listener,
                             token,
-                            config: existing.config,
+                            plan: existing.plan,
                             context: existing.context,
                         });
                         warn!("previous listener restored");
@@ -989,12 +1073,12 @@ async fn apply_listener_update(
         }
     } else {
         let listener_token = cancel.child_token();
-        match NodeListener::start(config.clone(), context.clone(), listener_token.clone()).await {
+        match start_listener(&plan, context.clone(), listener_token.clone()).await {
             Ok(listener) => {
                 *slot = Some(ListenerSlot {
                     listener,
                     token: listener_token,
-                    config,
+                    plan,
                     context,
                 });
                 drop(slot);

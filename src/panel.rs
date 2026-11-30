@@ -107,6 +107,15 @@ pub struct NetworkSettings {
     /// Optional WebSocket capability-token policy; absence preserves legacy behavior.
     #[serde(default, deserialize_with = "nullable_object")]
     pub capability: Option<CapabilitySettings>,
+    /// Loopback VLESS bridge used by the local Xray XHTTP sidecar.
+    #[serde(default, deserialize_with = "nullable_object")]
+    pub bridge: Option<BridgeSettings>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct BridgeSettings {
+    #[serde(default)]
+    pub port: u16,
 }
 
 impl NetworkSettings {
@@ -350,6 +359,16 @@ impl NodeInfo {
             .and_then(NetworkSettings::host)
     }
 
+    pub fn is_xhttp(&self) -> bool {
+        self.network == "xhttp"
+    }
+
+    pub fn bridge_settings(&self) -> Option<&BridgeSettings> {
+        self.network_settings
+            .as_ref()
+            .and_then(|settings| settings.bridge.as_ref())
+    }
+
     /// Return the capability settings, if the panel supplied them.
     pub fn capability_settings(&self) -> Option<&CapabilitySettings> {
         self.network_settings
@@ -376,8 +395,19 @@ impl NodeInfo {
         if self.protocol != "vless" {
             bail!("M1 only supports protocol=vless, got {:?}", self.protocol);
         }
-        if self.network != "ws" {
-            bail!("M1 only supports network=ws, got {:?}", self.network);
+        match self.network.as_str() {
+            "ws" => {}
+            "xhttp" => {
+                let bridge = self
+                    .network_settings
+                    .as_ref()
+                    .and_then(|settings| settings.bridge.as_ref())
+                    .ok_or_else(|| anyhow!("network_settings.bridge is required for xhttp"))?;
+                if bridge.port == 0 {
+                    bail!("network_settings.bridge.port is empty");
+                }
+            }
+            other => bail!("M1 only supports network=ws or xhttp, got {other:?}"),
         }
         if self.tls > 2 {
             bail!("invalid tls value {}", self.tls);
@@ -429,6 +459,9 @@ impl NodeInfo {
         }
         if let Some(capability) = &settings.capability {
             capability.validate()?;
+            if self.network == "xhttp" && capability.mode != CapabilityMode::Off {
+                bail!("capability is only supported for network=ws");
+            }
             if capability.mode != CapabilityMode::Off && self.id <= 0 {
                 bail!("capability validation requires a positive node id");
             }
@@ -909,6 +942,49 @@ mod tests {
                 "accepted invalid {field}"
             );
         }
+    }
+
+    #[test]
+    fn xhttp_requires_bridge_and_rejects_capability() {
+        let mut value = production_like_node();
+        value["id"] = serde_json::json!(10);
+        value["network"] = serde_json::json!("xhttp");
+        value["network_settings"]["bridge"] = serde_json::json!({"port": 21011});
+        let info: NodeInfo = serde_json::from_value(value.clone()).unwrap();
+        assert!(info.is_xhttp());
+        assert_eq!(
+            info.bridge_settings().map(|bridge| bridge.port),
+            Some(21011)
+        );
+        info.validate_for_m1().unwrap();
+
+        let mut missing = value.clone();
+        missing["network_settings"]
+            .as_object_mut()
+            .unwrap()
+            .remove("bridge");
+        let info: NodeInfo = serde_json::from_value(missing).unwrap();
+        assert!(info.validate_for_m1().is_err());
+
+        let mut zero = value.clone();
+        zero["network_settings"]["bridge"]["port"] = serde_json::json!(0);
+        let info: NodeInfo = serde_json::from_value(zero).unwrap();
+        assert!(info.validate_for_m1().is_err());
+
+        let mut capability = value;
+        capability["network_settings"]["capability"] = serde_json::json!({
+            "mode": "optional",
+            "header": "X-Wxmuma-Capability",
+            "max_ttl_sec": 300,
+            "clock_skew_sec": 120,
+            "node_id": 10,
+            "current": {
+                "kid": "k2026-01",
+                "secret": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+            }
+        });
+        let info: NodeInfo = serde_json::from_value(capability).unwrap();
+        assert!(info.validate_for_m1().is_err());
     }
 
     #[test]

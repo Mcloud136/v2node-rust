@@ -996,6 +996,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn xhttp_bridge_accepts_tcp_rejects_udp_and_unknown_uuid() {
+        use crate::bridge::{BridgeConfig, BridgeListener};
+
+        let uuid = Uuid::new_v4();
+        let echo = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let echo_port = echo.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut stream, _) = echo.accept().await.unwrap();
+            let mut buffer = [0u8; 4096];
+            loop {
+                let read = stream.read(&mut buffer).await.unwrap();
+                if read == 0 {
+                    break;
+                }
+                stream.write_all(&buffer[..read]).await.unwrap();
+            }
+        });
+
+        let config = Arc::new(BridgeConfig {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            connection_limit: None,
+        });
+        let cancel = CancellationToken::new();
+        let bridge = BridgeListener::start(config, vless_context(uuid), cancel.clone())
+            .await
+            .unwrap();
+        let port = bridge.local_addr.port();
+
+        let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        tcp.write_all(&ipv4_request(uuid, 1, echo_port, b"bridge-tcp"))
+            .await
+            .unwrap();
+        let mut response = [0u8; 12];
+        tcp.read_exact(&mut response).await.unwrap();
+        assert_eq!(&response[..2], &[0, 0]);
+        assert_eq!(&response[2..], b"bridge-tcp");
+
+        let mut udp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        udp.write_all(&ipv4_request(uuid, 2, echo_port, &[]))
+            .await
+            .unwrap();
+        let mut buffer = [0u8; 1];
+        assert_eq!(udp.read(&mut buffer).await.unwrap_or(0), 0);
+
+        let mut unknown = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        unknown
+            .write_all(&ipv4_request(Uuid::new_v4(), 1, echo_port, b"x"))
+            .await
+            .unwrap();
+        assert_eq!(unknown.read(&mut buffer).await.unwrap_or(0), 0);
+
+        cancel.cancel();
+        bridge.wait().await;
+    }
+
+    #[tokio::test]
     async fn websocket_large_bidirectional_transfer_does_not_deadlock() {
         let uuid = Uuid::new_v4();
         let echo = TcpListener::bind("127.0.0.1:0").await.unwrap();
