@@ -234,6 +234,23 @@ expected=$(sha256sum "$DIR/post.bin" | awk '{print $1}')
 [ "$digest" = "$expected" ] || fail "POST digest mismatch"
 
 sleep 4
-grep -q '"uid":1' "$DIR/reports.log" || fail "user 1 traffic missing"
-grep -q '"uid":2' "$DIR/reports.log" || fail "user 2 traffic missing"
+python3 - "$DIR/reports.log" <<'PY'
+import json
+import sys
+
+lines = [
+    line
+    for line in open(sys.argv[1], encoding="utf-8")
+    if line.startswith("/api/v1/server/UniProxy/push ")
+]
+assert lines, "no traffic push"
+data = json.loads(lines[-1].split(" ", 1)[1])
+for uid in ("1", "2"):
+    assert uid in data, f"user {uid} traffic missing: {data}"
+    upload, download = data[uid]
+    assert upload > 0 and download > 0, f"user {uid} traffic incomplete: {data[uid]}"
+print("XHTTP_TWO_USER_ACCOUNTING_OK", data)
+PY
+grep -q "user=1" "$DIR/node.log" || fail "user 1 never reached the Rust bridge"
+grep -q "user=2" "$DIR/node.log" || fail "user 2 never reached the Rust bridge"
 echo "XHTTP_TWO_USER_PASS mode=$MODE dir=$DIR"
