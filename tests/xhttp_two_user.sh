@@ -12,10 +12,14 @@ MOCK=$SCRIPT_DIR/mock_panel.py
 HTTP=$SCRIPT_DIR/http_echo.py
 UUID1=11111111-1111-1111-1111-111111111111
 UUID2=22222222-2222-2222-2222-222222222222
+UUID3=33333333-3333-3333-3333-333333333333
 BRIDGE_PORT=22010
 XHTTP_PORT=22011
 SOCKS_A=22012
 SOCKS_B=22013
+SOCKS_WRONG_UUID=22015
+SOCKS_WRONG_ENC=22016
+SOCKS_WRONG_PATH=22017
 HTTP_PORT=22014
 PANEL_PORT=28091
 HOST=rust.example
@@ -51,6 +55,10 @@ external=$("$XRAY" vlessenc)
 xray_decryption=$(printf '%s\n' "$external" | sed -n 's/^"decryption": "\(.*\)"$/\1/p' | head -n 1)
 xray_encryption=$(printf '%s\n' "$external" | sed -n 's/^"encryption": "\(.*\)"$/\1/p' | head -n 1)
 [ -n "$xray_decryption" ] && [ -n "$xray_encryption" ] || fail "xray vlessenc failed"
+
+wrong_external=$("$XRAY" vlessenc)
+wrong_encryption=$(printf '%s\n' "$wrong_external" | sed -n 's/^"encryption": "\(.*\)"$/\1/p' | head -n 1)
+[ -n "$wrong_encryption" ] || fail "second xray vlessenc failed"
 rust_encryption="mlkem768x25519plus.native.1rtt.$rust_public"
 
 cat > "$DIR/config.json" <<EOF
@@ -180,6 +188,31 @@ for spec in "A $SOCKS_A $UUID1" "B $SOCKS_B $UUID2"; do
 EOF
 done
 
+write_negative_client() {
+  local name=$1
+  local socks=$2
+  local uuid=$3
+  local encryption=$4
+  local path=$5
+  cat > "$DIR/xray-client-$name.json" <<EOF
+{
+  "log": {"loglevel": "debug"},
+  "inbounds": [{"tag": "socks", "listen": "127.0.0.1", "port": $socks, "protocol": "socks", "settings": {"udp": false}}],
+  "outbounds": [{
+    "tag": "xhttp-out",
+    "protocol": "vless",
+    "mux": {"enabled": false},
+    "settings": {"vnext": [{"address": "127.0.0.1", "port": $XHTTP_PORT, "users": [{"id": "$uuid", "encryption": "$encryption", "level": 0}]}]},
+    "streamSettings": {"network": "xhttp", "security": "none", "xhttpSettings": {"path": "$path", "mode": "$MODE"}}
+  }]
+}
+EOF
+}
+
+write_negative_client "wrong-uuid" "$SOCKS_WRONG_UUID" "$UUID3" "$xray_encryption" "/xhttp"
+write_negative_client "wrong-encryption" "$SOCKS_WRONG_ENC" "$UUID1" "$wrong_encryption" "/xhttp"
+write_negative_client "wrong-path" "$SOCKS_WRONG_PATH" "$UUID1" "$xray_encryption" "/wrong"
+
 "$XRAY" run -test -c "$DIR/xray-server.json" >/dev/null || fail "xray server config invalid"
 "$XRAY" run -test -c "$DIR/xray-client-A.json" >/dev/null || fail "xray client A config invalid"
 "$XRAY" run -test -c "$DIR/xray-client-B.json" >/dev/null || fail "xray client B config invalid"
@@ -209,14 +242,22 @@ pids+=($!)
 pids+=($!)
 "$XRAY" run -c "$DIR/xray-client-B.json" > "$DIR/xray-client-B.out" 2>&1 &
 pids+=($!)
+"$XRAY" run -c "$DIR/xray-client-wrong-uuid.json" > "$DIR/xray-client-wrong-uuid.out" 2>&1 &
+pids+=($!)
+"$XRAY" run -c "$DIR/xray-client-wrong-encryption.json" > "$DIR/xray-client-wrong-encryption.out" 2>&1 &
+pids+=($!)
+"$XRAY" run -c "$DIR/xray-client-wrong-path.json" > "$DIR/xray-client-wrong-path.out" 2>&1 &
+pids+=($!)
 
-for port in "$SOCKS_A" "$SOCKS_B"; do
+for port in "$SOCKS_A" "$SOCKS_B" "$SOCKS_WRONG_UUID" "$SOCKS_WRONG_ENC" "$SOCKS_WRONG_PATH"; do
   for _ in $(seq 1 60); do
     if python3 -c "import socket; socket.create_connection(('127.0.0.1', $port), 0.2).close()" 2>/dev/null; then
       break
     fi
     sleep 0.1
   done
+  python3 -c "import socket; socket.create_connection(('127.0.0.1', $port), 0.2).close()" 2>/dev/null \
+    || fail "socks listener $port did not start"
 done
 
 python3 -c "open('$DIR/expect-get','wb').write(b'x'*200000+b'END')"
@@ -232,6 +273,19 @@ head -c 100000 /dev/urandom > "$DIR/post.bin"
 digest=$(curl -s --max-time 30 --socks5-hostname "127.0.0.1:$SOCKS_A" --data-binary "@$DIR/post.bin" "http://127.0.0.1:$HTTP_PORT/upload" || true)
 expected=$(sha256sum "$DIR/post.bin" | awk '{print $1}')
 [ "$digest" = "$expected" ] || fail "POST digest mismatch"
+
+expect_fail() {
+  local socks=$1
+  local label=$2
+  if curl -s --max-time 8 --socks5-hostname "127.0.0.1:$socks" "http://127.0.0.1:$HTTP_PORT/" -o "$DIR/fail-$label.bin"; then
+    fail "unexpected success: $label"
+  fi
+  echo "NEGATIVE_OK $label"
+}
+
+expect_fail "$SOCKS_WRONG_UUID" wrong-uuid
+expect_fail "$SOCKS_WRONG_ENC" wrong-encryption
+expect_fail "$SOCKS_WRONG_PATH" wrong-path
 
 sleep 4
 python3 - "$DIR/reports.log" <<'PY'
@@ -253,4 +307,16 @@ print("XHTTP_TWO_USER_ACCOUNTING_OK", data)
 PY
 grep -q "user=1" "$DIR/node.log" || fail "user 1 never reached the Rust bridge"
 grep -q "user=2" "$DIR/node.log" || fail "user 2 never reached the Rust bridge"
+
+python3 - "$DIR/state.json" <<'PY'
+import json
+import sys
+
+path = sys.argv[1]
+state = json.load(open(path, encoding="utf-8"))
+state["users"]["users"] = [u for u in state["users"]["users"] if u["id"] != 2]
+json.dump(state, open(path, "w", encoding="utf-8"))
+PY
+sleep 5
+expect_fail "$SOCKS_B" user-2-revoked
 echo "XHTTP_TWO_USER_PASS mode=$MODE dir=$DIR"
