@@ -43,6 +43,7 @@
 ### 4. 能力令牌
 
 - XHTTP 不使用 `X-Wxmuma-Capability`；能力令牌继续只服务 WS。
+- 面板能力门：`mihomo/<version>` ≥ 1.19.23、`clash-verge/v<version>` ≥ 2.5.10（内置 Mihomo 1.19.33，已实测）或显式 `X-Mclash-Transport: xhttp` 的客户端才下发 XHTTP；旧版/未知客户端继续拿 WS。
 - 私有 MClash 通道目前只实现 `packet-up`：面板只向其下发 `mode=packet-up` 的 XHTTP 节点，stream-up 节点不下发；其 ALPN/能力头与 WS 不混用。
 - MClash 未发布，不作为本轮迁移验收门禁；在其支持 stream-up 前继续走 WS。
 
@@ -82,6 +83,7 @@
 - 双用户回环 E2E：加密 + XHTTP + 双用户隔离 + 唯一记账 + 撤销关闭活动连接（2.67/2.75s）+ Xray 重启重建；packet-up/stream-up 均通过。
 - 规模：100/1,000/5,000 用户启动同步 1.0/4.6/21.9s，RSS 29/59MB（5,000）；首尾用户流量通过；5,000 用户重启重建 15.6s。
 - Mihomo v1.19.33：VLESS Encryption + XHTTP + TLS + packet-up 访问公网 HTTP 200；错误 encryption 失败关闭。
+- Clash Verge 2.5.10（本机安装）内置 Mihomo 1.19.33，订阅 UA 为 `clash-verge/v2.5.10`；面板能力门已放行该 UA，旧版继续 WS。
 - Cloudflare：四台生产 cloudflared 均为配置文件的 H1 明文回源；Quick Tunnel 会缓冲流式响应（SSE 8s 0 字节），不能用于 XHTTP 验收。
 - 命名 Tunnel + H2 回源：stream-up 经完整 CF 链路 HTTP 200/577B/约 2.1s；packet-up 约 1.8s；HK/CF 全链路 Mihomo stream-up 含加密、Rust 鉴权/记账可用。
 

@@ -67,6 +67,8 @@ sudo bash script/render-xray-config.sh \
 ```
 
 - `mode` 默认/主路线为 `stream-up`；`packet-up` 仅用于实验、兼容只实现 packet-up 的客户端或 H1 回源应急。
+- 面板按客户端能力下发 XHTTP：`mihomo/<version>` ≥ 1.19.23、`clash-verge/v<version>` ≥ 2.5.10（内置 Mihomo 1.19.33）或显式 `X-Mclash-Transport: xhttp`；旧版/未知客户端继续拿 WS，避免收到无法解析的节点。
+- 私有 MClash 通道当前只收 `mode=packet-up` 的 XHTTP；stream-up 节点不下发。
 - `bridge.port` 必须非零且只监听回环。
 - XHTTP 节点不启用能力令牌；能力令牌继续只用于 WS。
 - 加密/非加密用户必须落在不同 XHTTP inbound/path；`decryption: none` 不是兼容开关。
