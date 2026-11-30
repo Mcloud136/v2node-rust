@@ -92,10 +92,13 @@ where
             .await
             .map_err(|_| anyhow!("VLESS handshake timeout"))??;
 
-    if !context
-        .state
-        .limiter
-        .check_and_register(uuid, user.uid, client_ip, user.device_limit)
+    // The XHTTP bridge only sees the sidecar loopback address; skipping the
+    // IP-based device limiter avoids reporting 127.0.0.1 as a real device.
+    if report_online
+        && !context
+            .state
+            .limiter
+            .check_and_register(uuid, user.uid, client_ip, user.device_limit)
     {
         bail!("device limit exceeded for user {}", user.uid);
     }
