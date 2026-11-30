@@ -340,7 +340,12 @@ lines = [
     if line.startswith("/api/v1/server/UniProxy/push ")
 ]
 assert lines, "no traffic push"
-data = json.loads(lines[-1].split(" ", 1)[1])
+data = {}
+for line in lines:
+    payload = json.loads(line.split(" ", 1)[1])
+    for uid, (upload, download) in payload.items():
+        previous = data.get(uid, (0, 0))
+        data[uid] = (previous[0] + upload, previous[1] + download)
 for uid in ("1", "2"):
     assert uid in data, f"user {uid} traffic missing: {data}"
     upload, download = data[uid]
