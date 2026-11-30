@@ -5,6 +5,7 @@
 - 范围：客户端到 Cloudflare 入口的传输演进
 - 决策：先做隔离 sidecar PoC；身份、记账和流式兼容未通过前，不进入生产迁移
 - 第一阶段证据：`docs/benchmark-results/2026-11-30-xhttp-loopback-poc.md`
+- 身份传播设计：`ADR-xhttp-identity-propagation.md`
 
 ## 背景
 
