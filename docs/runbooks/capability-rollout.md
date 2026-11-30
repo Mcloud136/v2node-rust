@@ -47,6 +47,7 @@
 - McloudClient `0.3.1` 已在 GitHub/Gitee 双渠道发布，签名 manifest 与安装包 SHA-256 已验证。
 - Node 1/3/10/30 均为 `optional`：无令牌与有效令牌均到达 WS Upgrade，错误令牌统一 404。
 - 真实 `client-core 0.3.1` 经 IPC 注入 secret 后已通过 WS Upgrade；测试使用无效 UUID，后续按预期得到 `vless_failed`，证明不是 capability 拒绝。
+- Node 1 隔离端口已运行完整 `required` E2E：有效令牌 + VLESS Encryption + UUID 成功，缺失/畸形/过期/错误 Host/path/Key/重放/early data 均无 101。
 - 当前生产访问日志仍只观察到 `McloudClient/0.2.0`，因此**不得**切 `required`。
 
 ### required 切换门禁
