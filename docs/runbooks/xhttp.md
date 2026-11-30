@@ -117,6 +117,11 @@ ingress:
 - 设备数：Bridge 只看到 sidecar 回环地址，首版**不执行 IP 设备数限制，也不上报在线 IP**；不得把 `127.0.0.1` 当作真实设备 IP。生产灰度前必须决定“可信真实 IP”或“并发会话数”语义。
 - UDP/XUDP、H3、XMUX 高级调优不进入首版；相关用户继续 WS。
 - Cloudflare 必须使用命名 Tunnel；Quick Tunnel 会缓冲流式响应，不能用于验收。
+- 首版 CF 只下发 packet-up。命名 Tunnel + H1 明文回源实测 packet-up 在 Xray 客户端、Mihomo、MClash 均通过；stream-up 30s 无数据超时。
+- **stream-up 的关键变量是回源协议，不是隧道 transport**：同一 QUIC 隧道下，把 XHTTP 回源改为 HTTPS/H2（Xray TLS ALPN h2 + `originRequest.http2Origin: true`）后，stream-up 实测 HTTP 200（约 2.1s），packet-up 也通过（约 1.8s）。
+  - 生产若启用 H2 回源：Xray XHTTP inbound 需 TLS + ALPN h2；cloudflared ingress 使用 `https://127.0.0.1:<port>` 且 `http2Origin: true`；必须使用真实证书/受信 CA，不得用 `noTLSVerify`。
+  - 不要全局切换：WS 入口保持现有 H1；先按 path/节点独立灰度，并重测 Mihomo/MClash/Shadowrocket、Access/WAF/Cache Bypass、长连接。
+- `protocol: auto/quic/http2` 只是 cloudflared↔Cloudflare 隧道传输，不改变回源 HTTP 版本；H1 回源下切换 transport 不能解决 stream-up 的请求体流式问题。
 - MClash XHTTP 已实现 packet-up/TLS/h2，但未发布、未跑 Flutter 门禁；XHTTP+ECH 首版失败关闭。
 
 ## 验证
