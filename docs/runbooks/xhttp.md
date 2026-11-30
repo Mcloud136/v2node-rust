@@ -75,7 +75,7 @@ sudo bash script/render-xray-config.sh \
 ```
 
 - `mode` 默认/主路线为 `stream-up`；`packet-up` 仅用于实验、兼容只实现 packet-up 的客户端或 H1 回源应急。
-- `bridge.fallback=true` 启用可信真实 IP 模式：Xray 不做用户认证/同步，fallback + PROXY v2 把真实 IP 和完整 VLESS 流交给 Rust；`xray` 段可省略。默认 `false` 保留每用户 outbound 模式。切换该值需重启 v2node-rust（启动时决定是否连接 Xray API）。
+- `bridge.fallback=true` 启用可信真实 IP 模式：Xray 不做用户认证/同步，fallback + PROXY v2 把真实 IP 和完整 VLESS 流交给 Rust；`xray` 段可省略。默认 `false` 保留每用户 outbound 模式。运行中切换 `network` 或 `bridge.fallback` 会被拒绝，必须重启 v2node-rust（启动时决定是否连接 Xray API）。
 - 面板按客户端能力下发 XHTTP：`mihomo/<version>` ≥ 1.19.23、`clash-verge/v<version>` ≥ 2.5.10（内置 Mihomo 1.19.33）或显式 `X-Mclash-Transport: xhttp`；旧版/未知客户端继续拿 WS，避免收到无法解析的节点。
 - 私有 MClash 通道当前只收 `mode=packet-up` 的 XHTTP；stream-up 节点不下发。
 - `bridge.port` 必须非零且只监听回环。
@@ -208,6 +208,7 @@ fallback 模式的客户端测试可由测试客户端注入 `X-Forwarded-For` �
 | stream-up 经 CF 30s 无数据 | 回源是否仍为 H1；检查 Xray `security: tls` + `alpn: ["h2"]`、ingress `https://` + `http2Origin: true` + `originServerName`、证书是否覆盖该域名且被 cloudflared 信任；切换隧道 transport 无效 |
 | 在线 IP 全是 127.0.0.1 / 设备限制失效 | 节点未开 `bridge.fallback`，或 Cloudflare 规则未覆盖 XFF/标记；检查 Xray `trustedXForwardedFor` 与规则标记头名一致。Rust 会拒绝回环 PROXY 源 |
 | fallback 模式全部连接失败 | 检查 Xray `fallbacks.dest` 是否指向 Rust `bridge.port`、`xver` 是否为 2、Rust 是否 `bridge.fallback=true`；缺 PROXY 头会被拒绝 |
+| 运行中切换 network/fallback 未生效 | 这是有意的安全限制：日志出现 `network or bridge.fallback change requires restarting v2node-rust`，重启服务后应用新配置 |
 | 加密用户 fallback 握手失败 | Xray 必须 `decryption: none`，由 Rust 解密；不要同时配置 `--decryption-file` |
 | 加密用户被拒 | 检查 inbound `decryption` 与客户端 `encryption` 是否同一入口、同一参数；不得改 `none` 绕过 |
 

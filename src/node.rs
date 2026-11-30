@@ -1,4 +1,4 @@
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use arc_swap::ArcSwap;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -998,6 +998,14 @@ async fn apply_node_update(
     info: NodeInfo,
 ) -> Result<()> {
     let old_info = node_info.load_full();
+    if transport_change_requires_restart(
+        old_info.is_xhttp(),
+        old_info.bridge_fallback(),
+        info.is_xhttp(),
+        info.bridge_fallback(),
+    ) {
+        bail!("network or bridge.fallback change requires restarting v2node-rust");
+    }
     ensure_acme_certificate(acme, &info, runtime, tls).await;
     tls.apply_node(&info, runtime)?;
     let prepared = build_encryption(&info).and_then(|encryption| {
@@ -1023,6 +1031,15 @@ async fn apply_node_update(
         warn!(error = %error, "restore previous TLS config failed");
     }
     result
+}
+
+fn transport_change_requires_restart(
+    old_xhttp: bool,
+    old_fallback: bool,
+    new_xhttp: bool,
+    new_fallback: bool,
+) -> bool {
+    old_xhttp != new_xhttp || (old_xhttp && new_xhttp && old_fallback != new_fallback)
 }
 
 async fn apply_listener_update(
@@ -1478,6 +1495,19 @@ mod tests {
         assert_eq!(traffic[0].upload, 10);
         assert_eq!(traffic[0].download, 20);
         assert_eq!(state.counters.take(&uuid), (0, 0));
+    }
+
+    #[test]
+    fn transport_mode_change_requires_restart() {
+        assert!(!transport_change_requires_restart(
+            false, false, false, false
+        ));
+        assert!(!transport_change_requires_restart(true, false, true, false));
+        assert!(!transport_change_requires_restart(true, true, true, true));
+        assert!(transport_change_requires_restart(false, false, true, false));
+        assert!(transport_change_requires_restart(true, false, false, false));
+        assert!(transport_change_requires_restart(true, false, true, true));
+        assert!(transport_change_requires_restart(true, true, true, false));
     }
 
     fn test_client() -> PanelClient {
