@@ -311,6 +311,23 @@ if curl -s --max-time 8 --socks5-hostname "127.0.0.1:$SOCKS_NOMARK" "http://127.
 fi
 echo "XHTTP_REAL_IP_FAIL_CLOSED_OK"
 
+python3 - "$DIR/state.json" <<'PY'
+import json, os, sys
+path = sys.argv[1]
+data = json.load(open(path, encoding="utf-8"))
+data["etag"] = "3"
+data["users"] = {"users": []}
+tmp = path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as handle:
+    json.dump(data, handle, separators=(",", ":"))
+os.replace(tmp, path)
+PY
+sleep 4
+if curl -s --max-time 8 --socks5-hostname "127.0.0.1:$SOCKS_A" "http://127.0.0.1:$HTTP_PORT/" -o "$DIR/fail-revoked.bin"; then
+  fail "revoked user was still accepted"
+fi
+echo "XHTTP_REAL_IP_REVOKE_OK"
+
 python3 - "$DIR/reports.log" <<'PY'
 import json
 import sys
