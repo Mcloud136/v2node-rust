@@ -1,0 +1,39 @@
+{
+  "log": {"loglevel": "info"},
+  "api": {
+    "tag": "api",
+    "services": ["HandlerService", "RoutingService"]
+  },
+  "inbounds": [
+    {
+      "tag": "api",
+      "listen": "127.0.0.1",
+      "port": 10085,
+      "protocol": "tunnel",
+      "settings": {"rewriteAddress": "127.0.0.1"}
+    },
+    {
+      "tag": "xhttp-in",
+      "listen": "127.0.0.1",
+      "port": 22011,
+      "protocol": "vless",
+      "settings": {
+        "clients": [
+          {"id": "99999999-9999-9999-9999-999999999999", "email": "dummy", "flow": ""}
+        ],
+        "decryption": "none"
+      },
+      "streamSettings": {
+        "network": "xhttp",
+        "security": "none",
+        "xhttpSettings": {"path": "/xhttp", "mode": "auto"}
+      }
+    }
+  ],
+  "outbounds": [{"tag": "direct", "protocol": "freedom"}],
+  "routing": {
+    "rules": [
+      {"type": "field", "inboundTag": ["api"], "outboundTag": "api"}
+    ]
+  }
+}
