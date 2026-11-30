@@ -16,6 +16,12 @@ MANAGER_PATH=${V2NODE_RUST_MANAGER:-/usr/bin/v2node-rust}
 REPO=${V2NODE_RUST_REPO:-Mcloud136/v2node-rust}
 BRANCH=${V2NODE_RUST_BRANCH:-main}
 SKIP_SERVICE=${V2NODE_RUST_SKIP_SERVICE:-0}
+WITH_XRAY=0
+WITH_CLOUDFLARED=0
+XRAY_VERSION="26.11.9"
+XRAY_SHA256_AMD64="b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82"
+CLOUDFLARED_VERSION="2026.11.2"
+CLOUDFLARED_SHA256_AMD64="56f13335143ec0e22772963290683a84a04114a35ec64cbc794a4d39ff9bb8cf"
 
 BIN="$INSTALL_DIR/v2node-rust"
 
@@ -32,7 +38,15 @@ usage() {
   --api-key KEY       节点通讯密钥
   --config PATH       配置文件路径（默认 $CONFIG_FILE）
   --skip-service      只安装二进制/配置，不修改 systemd/OpenRC
+  --with-xray         安装固定版本 Xray $XRAY_VERSION（amd64）与 xray-xhttp.service
+  --with-cloudflared  安装固定版本 cloudflared $CLOUDFLARED_VERSION（amd64）与 cloudflared-xhttp.service
   -h, --help          显示帮助
+
+说明:
+  Xray/cloudflared 使用固定版本与 SHA-256 校验；安装 unit 前需自备:
+    /etc/xray/config.json（XHTTP inbound + API inbound + API 静态路由）
+    /etc/cloudflared/config.yml（命名 Tunnel，ingress 指向 XHTTP 端口）
+  unit 名分别为 xray-xhttp.service、cloudflared-xhttp.service，不覆盖生产 cloudflared.service。
 
 环境变量:
   V2NODE_RUST_REPO             GitHub 仓库（owner/repo）
@@ -289,6 +303,161 @@ API_HOST_ARG=""
 NODE_ID_ARG=""
 API_KEY_ARG=""
 
+sha256_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    else
+        shasum -a 256 "$1" | awk '{print $1}'
+    fi
+}
+
+verify_sha256() {
+    local file=$1
+    local expected=$2
+    local label=$3
+    local actual
+    actual=$(sha256_file "$file") || die "无法计算 $label SHA-256"
+    if [ "$actual" != "$expected" ]; then
+        die "$label SHA-256 不匹配：$actual"
+    fi
+}
+
+install_xray_unit() {
+    local unit="$SYSTEMD_DIR/xray-xhttp.service"
+    if [ "$SKIP_SERVICE" = "1" ]; then
+        log_skip "已跳过 xray-xhttp.service 安装（--skip-service）"
+        return 0
+    fi
+    if [ "$RELEASE" = "alpine" ]; then
+        warn "Xray 二进制已安装；Alpine 未提供 xray-xhttp unit，请使用 OpenRC 自行托管"
+        return 0
+    fi
+    mkdir -p "$SYSTEMD_DIR"
+    if [ -f "$unit" ]; then
+        cp -a "$unit" "$unit.bak-$(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
+    fi
+    cat > "$unit" <<EOF
+[Unit]
+Description=Xray XHTTP sidecar
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=root
+Group=root
+Type=simple
+ExecStart=/usr/local/bin/xray run -config /etc/xray/config.json
+Restart=always
+RestartSec=3
+LimitNOFILE=1048576
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload
+    if [ ! -f /etc/xray/config.json ]; then
+        warn "未找到 /etc/xray/config.json；xray-xhttp.service 已安装但未启动"
+        return 0
+    fi
+    /usr/local/bin/xray run -test -config /etc/xray/config.json >/dev/null || die "Xray 配置校验失败"
+    systemctl enable xray-xhttp >/dev/null 2>&1 || true
+    systemctl restart xray-xhttp >/dev/null 2>&1 || systemctl start xray-xhttp >/dev/null 2>&1 || true
+    sleep 1
+    if systemctl is-active --quiet xray-xhttp; then
+        echo -e "${green}xray-xhttp 已启动${plain}"
+    else
+        warn "xray-xhttp 可能启动失败，请查看 systemctl status xray-xhttp"
+    fi
+}
+
+install_xray_sidecar() {
+    if [ "$(uname -m)" != "x86_64" ]; then
+        die "Xray sidecar 首版仅支持 amd64；当前为 $(uname -m)"
+    fi
+    command -v unzip >/dev/null 2>&1 || pkg_install unzip || die "需要 unzip 解压 Xray 发布包"
+    local archive="$TMP_DIR/Xray-linux-64.zip"
+    local url="https://github.com/XTLS/Xray-core/releases/download/v$XRAY_VERSION/Xray-linux-64.zip"
+    echo -e "${green}下载 Xray ${XRAY_VERSION}：${plain}$url"
+    download "$url" "$archive" || die "Xray 下载失败"
+    verify_sha256 "$archive" "$XRAY_SHA256_AMD64" "Xray $XRAY_VERSION"
+    mkdir -p "$TMP_DIR/xray"
+    unzip -oq "$archive" xray -d "$TMP_DIR/xray" || die "Xray 解压失败"
+    if [ -f /usr/local/bin/xray ]; then
+        cp -a /usr/local/bin/xray "/usr/local/bin/xray.old-$(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
+    fi
+    cp -f "$TMP_DIR/xray/xray" /usr/local/bin/xray && chmod 0755 /usr/local/bin/xray || die "Xray 安装失败"
+    echo -e "${green}Xray 已安装：${plain}/usr/local/bin/xray ($(/usr/local/bin/xray version | head -n 1))"
+    install_xray_unit
+}
+
+install_cloudflared_unit() {
+    local unit="$SYSTEMD_DIR/cloudflared-xhttp.service"
+    if [ "$SKIP_SERVICE" = "1" ]; then
+        log_skip "已跳过 cloudflared-xhttp.service 安装（--skip-service）"
+        return 0
+    fi
+    if [ "$RELEASE" = "alpine" ]; then
+        warn "cloudflared 二进制已安装；Alpine 未提供 cloudflared-xhttp unit，请使用 OpenRC 自行托管"
+        return 0
+    fi
+    mkdir -p "$SYSTEMD_DIR"
+    if [ -f "$unit" ]; then
+        cp -a "$unit" "$unit.bak-$(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
+    fi
+    cat > "$unit" <<EOF
+[Unit]
+Description=Cloudflare Tunnel for XHTTP sidecar
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=root
+Group=root
+Type=simple
+ExecStart=/usr/local/bin/cloudflared tunnel --config /etc/cloudflared/config.yml run
+Restart=always
+RestartSec=3
+LimitNOFILE=1048576
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload
+    if [ ! -f /etc/cloudflared/config.yml ]; then
+        warn "未找到 /etc/cloudflared/config.yml；cloudflared-xhttp.service 已安装但未启动"
+        return 0
+    fi
+    systemctl enable cloudflared-xhttp >/dev/null 2>&1 || true
+    systemctl restart cloudflared-xhttp >/dev/null 2>&1 || systemctl start cloudflared-xhttp >/dev/null 2>&1 || true
+    sleep 1
+    if systemctl is-active --quiet cloudflared-xhttp; then
+        echo -e "${green}cloudflared-xhttp 已启动${plain}"
+    else
+        warn "cloudflared-xhttp 可能启动失败，请查看 systemctl status cloudflared-xhttp"
+    fi
+}
+
+install_cloudflared_sidecar() {
+    if [ "$(uname -m)" != "x86_64" ]; then
+        die "cloudflared sidecar 首版仅支持 amd64；当前为 $(uname -m)"
+    fi
+    local binary="$TMP_DIR/cloudflared"
+    local url="https://github.com/cloudflare/cloudflared/releases/download/$CLOUDFLARED_VERSION/cloudflared-linux-amd64"
+    echo -e "${green}下载 cloudflared ${CLOUDFLARED_VERSION}：${plain}$url"
+    download "$url" "$binary" || die "cloudflared 下载失败"
+    verify_sha256 "$binary" "$CLOUDFLARED_SHA256_AMD64" "cloudflared $CLOUDFLARED_VERSION"
+    if [ -f /usr/local/bin/cloudflared ]; then
+        cp -a /usr/local/bin/cloudflared "/usr/local/bin/cloudflared.old-$(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
+    fi
+    cp -f "$binary" /usr/local/bin/cloudflared && chmod 0755 /usr/local/bin/cloudflared || die "cloudflared 安装失败"
+    echo -e "${green}cloudflared 已安装：${plain}/usr/local/bin/cloudflared ($(/usr/local/bin/cloudflared --version | head -n 1))"
+    install_cloudflared_unit
+}
+
 while [ $# -gt 0 ]; do
     case "$1" in
         --local) LOCAL_PATH=${2:-}; shift 2 ;;
@@ -299,6 +468,8 @@ while [ $# -gt 0 ]; do
         --api-key) API_KEY_ARG=${2:-}; shift 2 ;;
         --config) CONFIG_FILE=${2:-}; shift 2 ;;
         --skip-service) SKIP_SERVICE=1; shift ;;
+        --with-xray) WITH_XRAY=1; shift ;;
+        --with-cloudflared) WITH_CLOUDFLARED=1; shift ;;
         -h|--help) usage; exit 0 ;;
         --*) die "未知参数：$1" ;;
         *)
@@ -458,10 +629,19 @@ fi
 
 install_manager || true
 
+if [ "$WITH_XRAY" = "1" ]; then
+    install_xray_sidecar
+fi
+if [ "$WITH_CLOUDFLARED" = "1" ]; then
+    install_cloudflared_sidecar
+fi
+
 echo "------------------------------------------"
 echo -e "v2node-rust 安装完成：${green}${VERSION_TEXT}${plain} (${VERSION_LABEL})"
 echo "管理命令：v2node-rust"
 echo "  配置：$CONFIG_FILE"
 echo "  服务：$SERVICE_NAME"
 echo "  管理脚本：$MANAGER_PATH"
+[ "$WITH_XRAY" = "1" ] && echo "  Xray：/usr/local/bin/xray + xray-xhttp.service（配置 /etc/xray/config.json）"
+[ "$WITH_CLOUDFLARED" = "1" ] && echo "  cloudflared：/usr/local/bin/cloudflared + cloudflared-xhttp.service（配置 /etc/cloudflared/config.yml）"
 echo "------------------------------------------"
