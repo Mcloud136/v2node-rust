@@ -48,7 +48,8 @@
 - Node 1/3/10/30 均为 `optional`：无令牌与有效令牌均到达 WS Upgrade，错误令牌统一 404。
 - 真实 `client-core 0.3.1` 经 IPC 注入 secret 后已通过 WS Upgrade；测试使用无效 UUID，后续按预期得到 `vless_failed`，证明不是 capability 拒绝。
 - Node 1 隔离端口已运行完整 `required` E2E：有效令牌 + VLESS Encryption + UUID 成功，缺失/畸形/过期/错误 Host/path/Key/重放/early data 均无 101。
-- 当前生产访问日志仍只观察到 `McloudClient/0.2.0`，因此**不得**切 `required`。
+- Node 1 生产 Cloudflare 入口已完成短时 `required` 全链路验收：临时测试 UUID + 有效令牌转发成功，无令牌与错误令牌均 404；验收后已恢复 `optional`，临时用户与回显服务已删除。
+- 当前生产访问日志仍只观察到 `McloudClient/0.2.0`，因此**不得**持续切 `required`。
 
 ### required 切换门禁
 
