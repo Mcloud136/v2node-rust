@@ -127,12 +127,13 @@ v2node-rust uninstall
 | `Runtime.PushIdempotency` | false | 流量推送批次幂等；需面板支持 `X-V2Node-Batch-Id` 去重 |
 | `Runtime.TrafficSpoolPath` | 空 | 流量上报 spool 路径；设置后未送达批次会落盘并在重启后重放，建议 `/var/lib/v2node-rust/traffic.spool` |
 | `Runtime.RelayBufferSize` | 32768 | 数据面 relay 与 WS 桥接缓冲。注意：VLESS Encryption 记录层 pump 使用独立的 16384 字节缓冲，不受此字段影响 |
+| `Runtime.DrainTimeoutSecs` | 10 | 停机排空上限；同时作为 UDP 下行单次写入与成功响应写入的超时，避免客户端停读时长期占用会话 |
 | `Runtime.TlsSessionResumption` | false | TLS 会话恢复（签发票据，重连免完整握手）。仅在节点自己终止 TLS 时有效；`cert_mode=none`（由 Cloudflare 终止 TLS）时无作用。密钥每节点独立、12 小时自动轮换 |
 | `Acme.DirectoryUrl` | LE staging | 生产必须显式改为 `https://acme-v02.api.letsencrypt.org/directory` |
 | `Acme.Http01Bind` | `0.0.0.0:80` | HTTP-01 挑战端口，需公网可达 |
 | `Acme.DnsEnv` | 空 | Cloudflare 凭据，形如 `{"CLOUDFLARE_DNS_API_TOKEN":"..."}`；面板下发的 `tls_settings.dns_env` 使用 `KEY=VALUE,KEY=VALUE`，会覆盖同名全局值 |
 
-能力令牌由面板写入 `network_settings.capability`，支持 `off` / `optional` / `required`，默认 `off`。`required` 在 WebSocket 101 前校验每节点 HMAC 令牌，失败统一返回 404；`optional` 保持旧客户端兼容并校验已提供的令牌。协议、轮换、观测与灰度步骤见 [能力令牌 ADR](docs/adr/ADR-capability-token.md) 和 [灰度 Runbook](docs/runbooks/capability-rollout.md)。
+能力令牌由面板写入 `network_settings.capability`，支持 `off` / `optional` / `required`，默认 `off`。`required` 在 WebSocket 101 前校验每节点 HMAC 令牌，失败统一返回 404；`optional` 保持旧客户端兼容并校验已提供的令牌。协议、轮换、观测与灰度步骤见 [能力令牌 ADR](docs/adr/ADR-capability-token.md) 和 [灰度 Runbook](docs/runbooks/capability-rollout.md)；客户端秘密存储边界见 [秘密存储 ADR](docs/adr/ADR-capability-secret-storage.md)，节点控制面每节点 token 见 [节点 API 鉴权 ADR](docs/adr/ADR-node-api-auth.md)。
 
 `tls_settings.cert_mode` 的取值与证书来源：
 
