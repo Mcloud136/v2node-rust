@@ -22,6 +22,7 @@ SOCKS_WRONG_UUID=22015
 SOCKS_WRONG_ENC=22016
 SOCKS_WRONG_PATH=22017
 HTTP_PORT=22014
+HOLD_PORT=22018
 PANEL_PORT=28091
 HOST=rust.example
 MODE=${MODE:-packet-up}
@@ -222,6 +223,26 @@ done
 python3 "$HTTP" "$HTTP_PORT" > "$DIR/http.out" 2>&1 &
 pids+=($!)
 
+python3 - "$HOLD_PORT" > "$DIR/hold-server.out" 2>&1 <<'PY' &
+import socket, sys, threading, time
+port = int(sys.argv[1])
+server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+server.bind(("127.0.0.1", port))
+server.listen()
+while True:
+    conn, _ = server.accept()
+    def handle(client):
+        try:
+            client.recv(64)
+            client.sendall(b"pong")
+            time.sleep(60)
+        finally:
+            client.close()
+    threading.Thread(target=handle, args=(conn,), daemon=True).start()
+PY
+pids+=($!)
+
 "$XRAY" run -c "$DIR/xray-server.json" > "$DIR/xray-server.out" 2>&1 &
 xray_server_pid=$!
 pids+=($xray_server_pid)
@@ -355,6 +376,35 @@ PY
 grep -q "user=1" "$DIR/node.log" || fail "user 1 never reached the Rust bridge"
 grep -q "user=2" "$DIR/node.log" || fail "user 2 never reached the Rust bridge"
 
+python3 - "$SOCKS_B" "$HOLD_PORT" "$DIR/hold-ready" > "$DIR/hold-client.out" 2>&1 <<'PY' &
+import socket, struct, sys, time
+socks_port, target_port, ready = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+client = socket.create_connection(("127.0.0.1", socks_port), timeout=10)
+client.sendall(b"\x05\x01\x00")
+assert client.recv(2) == b"\x05\x00"
+client.sendall(b"\x05\x01\x00\x01" + socket.inet_aton("127.0.0.1") + struct.pack(">H", target_port))
+reply = client.recv(10)
+assert reply[:2] == b"\x05\x00", reply
+client.sendall(b"hold-open")
+assert client.recv(4) == b"pong"
+open(ready, "w").close()
+client.settimeout(20)
+start = time.time()
+try:
+    data = client.recv(1)
+except (socket.timeout, ConnectionResetError):
+    data = b""
+elapsed = time.time() - start
+assert data == b"", data
+print("ACTIVE_SESSION_CLOSED", round(elapsed, 2))
+PY
+hold_pid=$!
+for _ in $(seq 1 100); do
+  [ -f "$DIR/hold-ready" ] && break
+  sleep 0.1
+done
+[ -f "$DIR/hold-ready" ] || fail "active session did not establish"
+
 python3 - "$DIR/state.json" <<'PY'
 import json
 import sys
@@ -365,6 +415,21 @@ state["users"]["users"] = [u for u in state["users"]["users"] if u["id"] != 2]
 state["etag"] = str(int(state.get("etag", "1")) + 1)
 json.dump(state, open(path, "w", encoding="utf-8"))
 PY
-sleep 5
+for _ in $(seq 1 200); do
+  kill -0 "$hold_pid" 2>/dev/null || break
+  sleep 0.1
+done
+if kill -0 "$hold_pid" 2>/dev/null; then
+  kill "$hold_pid" 2>/dev/null || true
+  fail "active session was not closed after revocation"
+fi
+set +e
+wait "$hold_pid"
+hold_code=$?
+set -e
+[ "$hold_code" = 0 ] || fail "active session close client failed"
+grep -q "ACTIVE_SESSION_CLOSED" "$DIR/hold-client.out" || fail "active session close not observed"
+cat "$DIR/hold-client.out"
+sleep 1
 expect_fail "$SOCKS_B" user-2-revoked
 echo "XHTTP_TWO_USER_PASS mode=$MODE dir=$DIR"
