@@ -14,6 +14,7 @@
 - 用户热增删、限速、设备数、在线 IP、流量统计与失败重试语义
 - 配置/日志热更新、listener 原位切换、PID 不变
 - 私网/回环目标默认拦截，WS 头部/消息大小上限，连接总数上限
+- WebSocket Upgrade 能力令牌：每节点独立 HMAC、Host/path/Key/时间/nonce 绑定、双密钥轮换、默认 `off`
 
 ## 性能对比
 
@@ -130,6 +131,8 @@ v2node-rust uninstall
 | `Acme.DirectoryUrl` | LE staging | 生产必须显式改为 `https://acme-v02.api.letsencrypt.org/directory` |
 | `Acme.Http01Bind` | `0.0.0.0:80` | HTTP-01 挑战端口，需公网可达 |
 | `Acme.DnsEnv` | 空 | Cloudflare 凭据，形如 `{"CLOUDFLARE_DNS_API_TOKEN":"..."}`；面板下发的 `tls_settings.dns_env` 使用 `KEY=VALUE,KEY=VALUE`，会覆盖同名全局值 |
+
+能力令牌由面板写入 `network_settings.capability`，支持 `off` / `optional` / `required`，默认 `off`。`required` 在 WebSocket 101 前校验每节点 HMAC 令牌，失败统一返回 404；`optional` 保持旧客户端兼容并校验已提供的令牌。协议、轮换、观测与灰度步骤见 [能力令牌 ADR](docs/adr/ADR-capability-token.md) 和 [灰度 Runbook](docs/runbooks/capability-rollout.md)。
 
 `tls_settings.cert_mode` 的取值与证书来源：
 
