@@ -4,6 +4,8 @@
 - 状态：**No-Go（当前 sidecar 拓扑不得进入生产迁移评审）**
 - 范围：`sops` 非生产机回环 TCP/UDP；未配置 Cloudflare、未修改生产 DNS/Tunnel/订阅。
 
+- 关联设计：`docs/adr/ADR-xhttp-identity-propagation.md`
+
 ## 1. 拓扑
 
 ```text
