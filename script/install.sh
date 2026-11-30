@@ -196,7 +196,7 @@ ExecStart=$BIN --config $CONFIG_FILE
 Restart=always
 RestartSec=10
 LimitNOFILE=1048576
-LimitCORE=infinity
+LimitCORE=0
 TasksMax=65536
 LimitNPROC=65536
 
