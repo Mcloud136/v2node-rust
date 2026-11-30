@@ -1528,6 +1528,118 @@ mod tests {
         listener.wait().await;
     }
 
+    async fn capability_rejection_response(
+        mut request: Request<()>,
+        token: Option<&str>,
+    ) -> (StatusCode, Option<Vec<u8>>, Option<String>, Option<String>) {
+        if let Some(token) = token {
+            request
+                .headers_mut()
+                .insert("X-Wxmuma-Capability", HeaderValue::from_str(token).unwrap());
+        }
+        match tokio_tungstenite::connect_async(request).await {
+            Ok((_, response)) => (response.status(), None, None, None),
+            Err(Error::Http(response)) => {
+                let status = response.status();
+                let body = response.body().clone();
+                let header = |name: &str| {
+                    response
+                        .headers()
+                        .get(name)
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_owned)
+                };
+                (
+                    status,
+                    body,
+                    header("content-type"),
+                    header("content-length"),
+                )
+            }
+            Err(error) => panic!("unexpected WebSocket error: {error}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn capability_rejections_share_uniform_404_body_and_headers() {
+        let (listener, cancel) =
+            start_capability_listener(capability_node(CapabilityMode::Required), None).await;
+        let port = listener.local_addr.port();
+        let host = "hk2.wxmuma.cc.cd";
+        let now = unix_time_now();
+        let mut responses = Vec::new();
+
+        responses.push(
+            capability_rejection_response(capability_request(port, "/cdn-api", host), None).await,
+        );
+        responses.push(
+            capability_rejection_response(
+                capability_request(port, "/cdn-api", host),
+                Some("v1.bad.bad"),
+            )
+            .await,
+        );
+
+        let wrong = capability_request(port, "/cdn-api", host);
+        let key = wrong
+            .headers()
+            .get("sec-websocket-key")
+            .and_then(|value| value.to_str().ok())
+            .unwrap();
+        let wrong_token = mint_capability_token(
+            &[0x55; 32],
+            "current",
+            10,
+            host,
+            "/cdn-api",
+            key,
+            now,
+            now + 300,
+            rand::random(),
+        )
+        .unwrap();
+        responses.push(capability_rejection_response(wrong, Some(&wrong_token)).await);
+
+        let expired = capability_request(port, "/cdn-api", host);
+        let expired_token = sign_capability_request(&expired, "current", 10, now - 600, now - 301);
+        responses.push(capability_rejection_response(expired, Some(&expired_token)).await);
+
+        let signing = capability_request(port, "/cdn-api", host);
+        let path_token = sign_capability_request(&signing, "current", 10, now, now + 300);
+        responses.push(
+            capability_rejection_response(
+                capability_request(port, "/other", host),
+                Some(&path_token),
+            )
+            .await,
+        );
+
+        let mut early = capability_request(port, "/cdn-api", host);
+        early.headers_mut().insert(
+            "Sec-WebSocket-Protocol",
+            HeaderValue::from_static("aGVsbG8"),
+        );
+        let early_token = sign_capability_request(&early, "current", 10, now, now + 300);
+        responses.push(capability_rejection_response(early, Some(&early_token)).await);
+
+        let replay = capability_request(port, "/cdn-api", host);
+        let replay_token = sign_capability_request(&replay, "current", 10, now, now + 300);
+        let (first_status, _, _, _) =
+            capability_rejection_response(replay.clone(), Some(&replay_token)).await;
+        assert_eq!(first_status, StatusCode::SWITCHING_PROTOCOLS);
+        responses.push(capability_rejection_response(replay, Some(&replay_token)).await);
+
+        let first = &responses[0];
+        assert_eq!(first.0, StatusCode::NOT_FOUND);
+        assert_eq!(first.1.as_deref(), Some(b"not found".as_slice()));
+        for response in &responses[1..] {
+            assert_eq!(response, first);
+        }
+
+        cancel.cancel();
+        listener.wait().await;
+    }
+
     #[tokio::test]
     async fn capability_optional_and_off_preserve_legacy_clients() {
         let (listener, cancel) =
