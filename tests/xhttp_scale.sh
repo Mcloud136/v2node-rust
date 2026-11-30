@@ -10,6 +10,8 @@ MOCK=$SCRIPT_DIR/mock_panel.py
 HTTP=$SCRIPT_DIR/http_echo.py
 LEVELS=${LEVELS:-"100 1000 5000"}
 RESTART=${RESTART:-0}
+RUST_RESTART=${RUST_RESTART:-0}
+BATCH=${BATCH:-0}
 BRIDGE_PORT=23110
 XHTTP_PORT=23111
 API_PORT=23100
@@ -273,7 +275,79 @@ EOF
     rebuild_ms=$(( (restart_ended - restart_started) / 1000000 ))
   fi
 
-  echo "XHTTP_SCALE_OK n=$n startup_ms=$startup_ms rebuild_ms=${rebuild_ms:-0} node_rss_kb=$node_rss xray_rss_kb=$xray_rss node_fd=$node_fd xray_fd=$xray_fd"
+  local rust_restart_ms=""
+  if [ "$RUST_RESTART" = 1 ]; then
+    local rust_started
+    rust_started=$(date +%s%N)
+    kill -9 "$node_pid" 2>/dev/null || true
+    wait "$node_pid" 2>/dev/null || true
+    "$NODE" --config "$dir/config.json" > "$dir/node-restart.out" 2>&1 &
+    node_pid=$!
+    pids+=($node_pid)
+    local starts
+    starts=$(grep -c "node runtime started" "$dir/node.log" 2>/dev/null || true)
+    for _ in $(seq 1 1800); do
+      local now
+      now=$(grep -c "node runtime started" "$dir/node.log" 2>/dev/null || true)
+      [ "$now" -gt "$starts" ] && break
+      kill -0 "$node_pid" 2>/dev/null || fail "node exited during Rust restart"
+      sleep 0.5
+    done
+    [ "$(grep -c "node runtime started" "$dir/node.log" 2>/dev/null || true)" -gt "$starts" ] \
+      || fail "Rust restart sync did not complete"
+    local ok=1
+    for _ in $(seq 1 300); do
+      ok=1
+      for spec in "first $SOCKS_FIRST" "last $SOCKS_LAST"; do
+        set -- $spec
+        local name=$1 socks=$2
+        if ! curl -s --max-time 10 --socks5-hostname "127.0.0.1:$socks" "http://example.com/" -o "$dir/rust-restart-$name.html"; then
+          ok=0
+          break
+        fi
+        grep -q "Example Domain" "$dir/rust-restart-$name.html" || ok=0
+      done
+      [ "$ok" = 1 ] && break
+      sleep 1
+    done
+    [ "$ok" = 1 ] || fail "traffic did not recover after Rust restart"
+    local rust_ended
+    rust_ended=$(date +%s%N)
+    rust_restart_ms=$(( (rust_ended - rust_started) / 1000000 ))
+  fi
+
+  local batch_ms=""
+  if [ "$BATCH" = 1 ]; then
+    local batch_started
+    batch_started=$(date +%s%N)
+    python3 - "$dir/state.json" "$n" <<'PY'
+import json
+import sys
+
+path, count = sys.argv[1], int(sys.argv[2])
+state = json.load(open(path, encoding="utf-8"))
+keep = max(1, count // 2)
+state["users"]["users"] = [u for u in state["users"]["users"] if u["id"] <= keep]
+state["etag"] = str(int(state.get("etag", "1")) + 1)
+json.dump(state, open(path, "w", encoding="utf-8"))
+PY
+    for _ in $(seq 1 1800); do
+      if curl -s --max-time 10 --socks5-hostname "127.0.0.1:$SOCKS_FIRST" "http://example.com/" -o "$dir/batch-first.html" \
+        && grep -q "Example Domain" "$dir/batch-first.html" \
+        && ! curl -s --max-time 10 --socks5-hostname "127.0.0.1:$SOCKS_LAST" "http://example.com/" -o /dev/null; then
+        break
+      fi
+      sleep 0.5
+    done
+    local last_ok=1
+    curl -s --max-time 10 --socks5-hostname "127.0.0.1:$SOCKS_LAST" "http://example.com/" -o /dev/null && last_ok=0 || true
+    [ "$last_ok" = 1 ] || fail "last user still works after batch disable"
+    local batch_ended
+    batch_ended=$(date +%s%N)
+    batch_ms=$(( (batch_ended - batch_started) / 1000000 ))
+  fi
+
+  echo "XHTTP_SCALE_OK n=$n startup_ms=$startup_ms rebuild_ms=${rebuild_ms:-0} rust_restart_ms=${rust_restart_ms:-0} batch_ms=${batch_ms:-0} node_rss_kb=$node_rss xray_rss_kb=$xray_rss node_fd=$node_fd xray_fd=$xray_fd"
   cleanup
   rm -rf "$dir"
 }
@@ -282,4 +356,4 @@ for n in $LEVELS; do
   run_level "$n"
   sleep 1
 done
-echo "XHTTP_SCALE_PASS levels=$LEVELS restart=$RESTART"
+echo "XHTTP_SCALE_PASS levels=$LEVELS restart=$RESTART rust_restart=$RUST_RESTART batch=$BATCH"
