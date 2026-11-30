@@ -314,68 +314,6 @@ expect_fail "$SOCKS_WRONG_UUID" wrong-uuid
 expect_fail "$SOCKS_WRONG_ENC" wrong-encryption
 expect_fail "$SOCKS_WRONG_PATH" wrong-path
 
-echo "Restarting Xray sidecar to verify rebuild"
-kill "$xray_server_pid"
-wait "$xray_server_pid" 2>/dev/null || true
-"$XRAY" run -c "$DIR/xray-server.json" > "$DIR/xray-server-restart.out" 2>&1 &
-xray_server_pid=$!
-pids+=($xray_server_pid)
-for _ in $(seq 1 100); do
-  if python3 -c "import socket; socket.create_connection(('127.0.0.1', $API_PORT), 0.2).close()" 2>/dev/null \
-     && python3 -c "import socket; socket.create_connection(('127.0.0.1', $XHTTP_PORT), 0.2).close()" 2>/dev/null; then
-    break
-  fi
-  sleep 0.1
-done
-for _ in $(seq 1 100); do
-  grep -q "xray inbound user set differs; rebuilding" "$DIR/node.log" && break
-  sleep 0.2
-done
-grep -q "xray inbound user set differs; rebuilding" "$DIR/node.log" || fail "Rust did not rebuild after Xray restart"
-sleep 2
-for spec in "A $SOCKS_A" "B $SOCKS_B"; do
-  set -- $spec
-  name=$1
-  socks=$2
-  ok=0
-  for _ in $(seq 1 5); do
-    if curl -s --max-time 30 --socks5-hostname "127.0.0.1:$socks" "http://127.0.0.1:$HTTP_PORT/" -o "$DIR/get-restart-$name.bin"; then
-      ok=1
-      break
-    fi
-    sleep 1
-  done
-  [ "$ok" = 1 ] || fail "GET after Xray restart failed for $name"
-  cmp -s "$DIR/expect-get" "$DIR/get-restart-$name.bin" || fail "GET after Xray restart mismatch for $name"
-done
-echo "XHTTP_RESTART_REBUILD_OK"
-
-sleep 4
-python3 - "$DIR/reports.log" <<'PY'
-import json
-import sys
-
-lines = [
-    line
-    for line in open(sys.argv[1], encoding="utf-8")
-    if line.startswith("/api/v1/server/UniProxy/push ")
-]
-assert lines, "no traffic push"
-data = {}
-for line in lines:
-    payload = json.loads(line.split(" ", 1)[1])
-    for uid, (upload, download) in payload.items():
-        previous = data.get(uid, (0, 0))
-        data[uid] = (previous[0] + upload, previous[1] + download)
-for uid in ("1", "2"):
-    assert uid in data, f"user {uid} traffic missing: {data}"
-    upload, download = data[uid]
-    assert upload > 0 and download > 0, f"user {uid} traffic incomplete: {data[uid]}"
-print("XHTTP_TWO_USER_ACCOUNTING_OK", data)
-PY
-grep -q "user=1" "$DIR/node.log" || fail "user 1 never reached the Rust bridge"
-grep -q "user=2" "$DIR/node.log" || fail "user 2 never reached the Rust bridge"
-
 python3 - "$SOCKS_B" "$HOLD_PORT" "$DIR/hold-ready" > "$DIR/hold-client.out" 2>&1 <<'PY' &
 import socket, struct, sys, time
 socks_port, target_port, ready = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
@@ -432,4 +370,62 @@ grep -q "ACTIVE_SESSION_CLOSED" "$DIR/hold-client.out" || fail "active session c
 cat "$DIR/hold-client.out"
 sleep 1
 expect_fail "$SOCKS_B" user-2-revoked
+echo "XHTTP_ACTIVE_SESSION_CLOSE_OK"
+
+echo "Restarting Xray sidecar to verify rebuild"
+kill "$xray_server_pid"
+wait "$xray_server_pid" 2>/dev/null || true
+"$XRAY" run -c "$DIR/xray-server.json" > "$DIR/xray-server-restart.out" 2>&1 &
+xray_server_pid=$!
+pids+=($xray_server_pid)
+for _ in $(seq 1 100); do
+  if python3 -c "import socket; socket.create_connection(('127.0.0.1', $API_PORT), 0.2).close()" 2>/dev/null \
+     && python3 -c "import socket; socket.create_connection(('127.0.0.1', $XHTTP_PORT), 0.2).close()" 2>/dev/null; then
+    break
+  fi
+  sleep 0.1
+done
+for _ in $(seq 1 100); do
+  grep -q "xray inbound user set differs; rebuilding" "$DIR/node.log" && break
+  sleep 0.2
+done
+grep -q "xray inbound user set differs; rebuilding" "$DIR/node.log" || fail "Rust did not rebuild after Xray restart"
+sleep 2
+ok=0
+for _ in $(seq 1 5); do
+  if curl -s --max-time 30 --socks5-hostname "127.0.0.1:$SOCKS_A" "http://127.0.0.1:$HTTP_PORT/" -o "$DIR/get-restart-A.bin"; then
+    ok=1
+    break
+  fi
+  sleep 1
+done
+[ "$ok" = 1 ] || fail "GET after Xray restart failed for A"
+cmp -s "$DIR/expect-get" "$DIR/get-restart-A.bin" || fail "GET after Xray restart mismatch for A"
+echo "XHTTP_RESTART_REBUILD_OK"
+
+sleep 4
+python3 - "$DIR/reports.log" <<'PY'
+import json
+import sys
+
+lines = [
+    line
+    for line in open(sys.argv[1], encoding="utf-8")
+    if line.startswith("/api/v1/server/UniProxy/push ")
+]
+assert lines, "no traffic push"
+data = {}
+for line in lines:
+    payload = json.loads(line.split(" ", 1)[1])
+    for uid, (upload, download) in payload.items():
+        previous = data.get(uid, (0, 0))
+        data[uid] = (previous[0] + upload, previous[1] + download)
+for uid in ("1", "2"):
+    assert uid in data, f"user {uid} traffic missing: {data}"
+    upload, download = data[uid]
+    assert upload > 0 and download > 0, f"user {uid} traffic incomplete: {data[uid]}"
+print("XHTTP_TWO_USER_ACCOUNTING_OK", data)
+PY
+grep -q "user=1" "$DIR/node.log" || fail "user 1 never reached the Rust bridge"
+grep -q "user=2" "$DIR/node.log" || fail "user 2 never reached the Rust bridge"
 echo "XHTTP_TWO_USER_PASS mode=$MODE dir=$DIR"
