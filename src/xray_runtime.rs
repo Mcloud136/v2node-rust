@@ -159,6 +159,7 @@ impl<A: XrayApi> XrayRuntime<A> {
             expected,
             actual, "xray inbound user set differs; rebuilding"
         );
+        let restart = actual == 0 && expected > 0;
         let wanted_emails: HashSet<String> =
             wanted.values().map(|id| format!("user:{id}")).collect();
         match self.sync.api().inbound_users(&self.inbound_tag).await {
@@ -176,13 +177,15 @@ impl<A: XrayApi> XrayRuntime<A> {
         }
         let mut previous: Vec<SyncRecord> = records.values().cloned().collect();
         records.clear();
-        for record in &mut previous {
-            if let Err(error) = self.sync.disable_user(record).await {
-                warn!(
-                    user = record.user_id,
-                    error = %error,
-                    "disable xray user during rebuild failed"
-                );
+        if !restart {
+            for record in &mut previous {
+                if let Err(error) = self.sync.disable_user(record).await {
+                    warn!(
+                        user = record.user_id,
+                        error = %error,
+                        "disable xray user during rebuild failed"
+                    );
+                }
             }
         }
         Ok(())
@@ -412,6 +415,7 @@ mod tests {
             .filter(|call| *call == "add-user:user:1")
             .count();
         assert_eq!(adds, 2);
+        assert!(!api.calls().iter().any(|call| *call == "remove-user:user:1"));
         let records = runtime.records.lock().await;
         assert_eq!(records[&alpha].state, SyncState::Active);
     }

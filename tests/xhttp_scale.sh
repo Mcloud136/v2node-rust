@@ -9,6 +9,7 @@ NODE=$BIN/v2node-rust
 MOCK=$SCRIPT_DIR/mock_panel.py
 HTTP=$SCRIPT_DIR/http_echo.py
 LEVELS=${LEVELS:-"100 1000 5000"}
+RESTART=${RESTART:-0}
 BRIDGE_PORT=23110
 XHTTP_PORT=23111
 API_PORT=23100
@@ -230,7 +231,49 @@ EOF
     grep -q "Example Domain" "$dir/get-$name.html" || fail "traffic body mismatch for $name"
   done
 
-  echo "XHTTP_SCALE_OK n=$n startup_ms=$startup_ms node_rss_kb=$node_rss xray_rss_kb=$xray_rss node_fd=$node_fd xray_fd=$xray_fd"
+  local rebuild_ms=""
+  if [ "$RESTART" = 1 ]; then
+    local restart_started
+    restart_started=$(date +%s%N)
+    kill "$xray_pid"
+    wait "$xray_pid" 2>/dev/null || true
+    "$XRAY" run -c "$dir/xray-server.json" > "$dir/xray-restart.out" 2>&1 &
+    xray_pid=$!
+    pids+=($xray_pid)
+    for _ in $(seq 1 100); do
+      python3 -c "import socket; socket.create_connection(('127.0.0.1', $API_PORT), 0.2).close()" 2>/dev/null \
+        && python3 -c "import socket; socket.create_connection(('127.0.0.1', $XHTTP_PORT), 0.2).close()" 2>/dev/null \
+        && break
+      sleep 0.1
+    done
+    for _ in $(seq 1 1800); do
+      grep -q "xray inbound user set differs; rebuilding" "$dir/node.log" && break
+      kill -0 "$node_pid" 2>/dev/null || fail "node exited during rebuild"
+      sleep 0.5
+    done
+    grep -q "xray inbound user set differs; rebuilding" "$dir/node.log" || fail "rebuild was not detected"
+    local ok=1
+    for _ in $(seq 1 900); do
+      ok=1
+      for spec in "first $SOCKS_FIRST" "last $SOCKS_LAST"; do
+        set -- $spec
+        local name=$1 socks=$2
+        if ! curl -s --max-time 10 --socks5-hostname "127.0.0.1:$socks" "http://example.com/" -o "$dir/rebuild-$name.html"; then
+          ok=0
+          break
+        fi
+        grep -q "Example Domain" "$dir/rebuild-$name.html" || ok=0
+      done
+      [ "$ok" = 1 ] && break
+      sleep 1
+    done
+    [ "$ok" = 1 ] || fail "traffic did not recover after Xray restart"
+    local restart_ended
+    restart_ended=$(date +%s%N)
+    rebuild_ms=$(( (restart_ended - restart_started) / 1000000 ))
+  fi
+
+  echo "XHTTP_SCALE_OK n=$n startup_ms=$startup_ms rebuild_ms=${rebuild_ms:-0} node_rss_kb=$node_rss xray_rss_kb=$xray_rss node_fd=$node_fd xray_fd=$xray_fd"
   cleanup
   rm -rf "$dir"
 }
@@ -239,4 +282,4 @@ for n in $LEVELS; do
   run_level "$n"
   sleep 1
 done
-echo "XHTTP_SCALE_PASS levels=$LEVELS"
+echo "XHTTP_SCALE_PASS levels=$LEVELS restart=$RESTART"
