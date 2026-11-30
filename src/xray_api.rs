@@ -13,6 +13,7 @@ pub mod generated {
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
+use base64::Engine as _;
 use prost::Message as ProstMessage;
 use tonic::transport::{Channel, Endpoint};
 use uuid::Uuid;
@@ -92,7 +93,7 @@ impl XrayApi for XrayGrpcApi {
     ) -> Result<()> {
         let mut client = self.handler.clone();
         client
-            .add_outbound(add_outbound_request(tag, uuid, bridge_port, encryption))
+            .add_outbound(add_outbound_request(tag, uuid, bridge_port, encryption)?)
             .await
             .context("xray add_outbound")?;
         Ok(())
@@ -132,7 +133,7 @@ impl XrayApi for XrayGrpcApi {
     async fn add_inbound_user(&self, email: &str, uuid: Uuid) -> Result<()> {
         let mut client = self.handler.clone();
         client
-            .alter_inbound(add_user_request(&self.inbound_tag, email, uuid))
+            .alter_inbound(add_user_request(&self.inbound_tag, email, uuid)?)
             .await
             .context("xray add inbound user")?;
         Ok(())
@@ -176,37 +177,114 @@ fn typed_message<T: ProstMessage>(type_url: &str, message: &T) -> TypedMessage {
     }
 }
 
-fn vless_account(uuid: Uuid, encryption: &str) -> Account {
-    Account {
-        id: uuid.to_string(),
-        flow: String::new(),
-        encryption: encryption.to_owned(),
-        ..Account::default()
-    }
+struct ParsedEncryption {
+    encryption: String,
+    xor_mode: u32,
+    seconds: u32,
+    padding: String,
 }
 
-fn inbound_user(email: &str, uuid: Uuid) -> User {
-    User {
+fn parse_encryption(value: &str) -> Result<ParsedEncryption> {
+    if value.is_empty() {
+        return Ok(ParsedEncryption {
+            encryption: String::new(),
+            xor_mode: 0,
+            seconds: 0,
+            padding: String::new(),
+        });
+    }
+    if value == "none" {
+        return Ok(ParsedEncryption {
+            encryption: "none".to_owned(),
+            xor_mode: 0,
+            seconds: 0,
+            padding: String::new(),
+        });
+    }
+    let parts: Vec<&str> = value.split('.').collect();
+    if parts.len() < 4 || parts[0] != "mlkem768x25519plus" {
+        bail!("unsupported VLESS encryption");
+    }
+    let xor_mode = match parts[1] {
+        "native" => 0,
+        "xorpub" => 1,
+        "random" => 2,
+        _ => bail!("unsupported VLESS encryption mode"),
+    };
+    let seconds = match parts[2] {
+        "1rtt" => 0,
+        "0rtt" => 1,
+        _ => bail!("unsupported VLESS encryption RTT"),
+    };
+    let mut padding_len = 0;
+    for part in &parts[3..] {
+        if part.len() < 20 {
+            padding_len += part.len() + 1;
+            continue;
+        }
+        let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(part)
+            .map_err(|_| anyhow!("invalid VLESS encryption key"))?;
+        if decoded.len() != 32 && decoded.len() != 1184 {
+            bail!("invalid VLESS encryption key length {}", decoded.len());
+        }
+    }
+    let start = 27 + parts[2].len();
+    if value.len() < start {
+        bail!("invalid VLESS encryption string");
+    }
+    let mut encryption = value[start..].to_owned();
+    let mut padding = String::new();
+    if padding_len > 0 {
+        if encryption.len() < padding_len {
+            bail!("invalid VLESS encryption padding");
+        }
+        padding = encryption[..padding_len - 1].to_owned();
+        encryption = encryption[padding_len..].to_owned();
+    }
+    Ok(ParsedEncryption {
+        encryption,
+        xor_mode,
+        seconds,
+        padding,
+    })
+}
+
+fn vless_account(uuid: Uuid, encryption: &str) -> Result<Account> {
+    let parsed = parse_encryption(encryption)?;
+    Ok(Account {
+        id: uuid.to_string(),
+        flow: String::new(),
+        encryption: parsed.encryption,
+        xor_mode: parsed.xor_mode,
+        seconds: parsed.seconds,
+        padding: parsed.padding,
+        ..Account::default()
+    })
+}
+
+fn inbound_user(email: &str, uuid: Uuid) -> Result<User> {
+    Ok(User {
         level: 0,
         email: email.to_owned(),
         account: Some(typed_message(
             "xray.proxy.vless.Account",
-            &vless_account(uuid, ""),
+            &vless_account(uuid, "")?,
         )),
-    }
+    })
 }
 
-fn add_user_request(inbound_tag: &str, email: &str, uuid: Uuid) -> AlterInboundRequest {
+fn add_user_request(inbound_tag: &str, email: &str, uuid: Uuid) -> Result<AlterInboundRequest> {
     let operation = AddUserOperation {
-        user: Some(inbound_user(email, uuid)),
+        user: Some(inbound_user(email, uuid)?),
     };
-    AlterInboundRequest {
+    Ok(AlterInboundRequest {
         tag: inbound_tag.to_owned(),
         operation: Some(typed_message(
             "xray.app.proxyman.command.AddUserOperation",
             &operation,
         )),
-    }
+    })
 }
 
 fn remove_user_request(inbound_tag: &str, email: &str) -> AlterInboundRequest {
@@ -227,7 +305,8 @@ fn add_outbound_request(
     uuid: Uuid,
     bridge_port: u16,
     encryption: &str,
-) -> AddOutboundRequest {
+) -> Result<AddOutboundRequest> {
+    let account = vless_account(uuid, encryption)?;
     let vnext = ServerEndpoint {
         address: Some(IpOrDomain {
             address: Some(Address::Ip(vec![127, 0, 0, 1])),
@@ -236,10 +315,7 @@ fn add_outbound_request(
         user: Some(User {
             level: 0,
             email: String::new(),
-            account: Some(typed_message(
-                "xray.proxy.vless.Account",
-                &vless_account(uuid, encryption),
-            )),
+            account: Some(typed_message("xray.proxy.vless.Account", &account)),
         }),
     };
     let config = VlessOutboundConfig {
@@ -253,9 +329,9 @@ fn add_outbound_request(
         expire: 0,
         comment: String::new(),
     };
-    AddOutboundRequest {
+    Ok(AddOutboundRequest {
         outbound: Some(outbound),
-    }
+    })
 }
 
 fn add_rule_request(rule_tag: &str, email: &str, outbound_tag: &str) -> AddRuleRequest {
@@ -291,7 +367,8 @@ mod tests {
 
     #[test]
     fn add_user_request_encodes_vless_account() {
-        let request = add_user_request("xhttp-in", "user:7", Uuid::nil());
+        let request =
+            add_user_request("xhttp-in", "user:7", Uuid::nil()).expect("add user request");
         assert_eq!(request.tag, "xhttp-in");
         let operation = request.operation.expect("operation");
         assert_eq!(
@@ -310,7 +387,10 @@ mod tests {
 
     #[test]
     fn add_outbound_request_encodes_loopback_bridge() {
-        let request = add_outbound_request("xhttp-out-7", Uuid::nil(), 22010, "mlkem.test");
+        let key = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+        let encryption = format!("mlkem768x25519plus.native.1rtt.{key}");
+        let request = add_outbound_request("xhttp-out-7", Uuid::nil(), 22010, &encryption)
+            .expect("add outbound request");
         let outbound = request.outbound.expect("outbound");
         assert_eq!(outbound.tag, "xhttp-out-7");
         assert!(outbound.sender_settings.is_none());
@@ -328,7 +408,39 @@ mod tests {
         let account = user.account.expect("account");
         let account = Account::decode(account.value.as_slice()).expect("decode account");
         assert_eq!(account.id, Uuid::nil().to_string());
-        assert_eq!(account.encryption, "mlkem.test");
+        assert_eq!(account.encryption, key);
+        assert_eq!(account.xor_mode, 0);
+        assert_eq!(account.seconds, 0);
+        assert!(account.padding.is_empty());
+    }
+
+    #[test]
+    fn parses_vless_encryption_for_grpc_account() {
+        let key = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+        let native =
+            parse_encryption(&format!("mlkem768x25519plus.native.1rtt.{key}")).expect("native");
+        assert_eq!(native.encryption, key);
+        assert_eq!(native.xor_mode, 0);
+        assert_eq!(native.seconds, 0);
+        assert!(native.padding.is_empty());
+
+        let xorpub =
+            parse_encryption(&format!("mlkem768x25519plus.xorpub.0rtt.{key}")).expect("xorpub");
+        assert_eq!(xorpub.encryption, key);
+        assert_eq!(xorpub.xor_mode, 1);
+        assert_eq!(xorpub.seconds, 1);
+
+        let random =
+            parse_encryption(&format!("mlkem768x25519plus.random.1rtt.{key}")).expect("random");
+        assert_eq!(random.xor_mode, 2);
+        assert_eq!(random.seconds, 0);
+
+        assert_eq!(parse_encryption("none").expect("none").encryption, "none");
+        assert!(parse_encryption("").expect("empty").encryption.is_empty());
+
+        assert!(parse_encryption("mlkem768x25519plus.native.bad.KEY").is_err());
+        assert!(parse_encryption("mlkem768x25519plus.bad.1rtt.KEY").is_err());
+        assert!(parse_encryption("mlkem768x25519plus.native.1rtt.dG9vLXNob3J0").is_err());
     }
 
     #[test]
