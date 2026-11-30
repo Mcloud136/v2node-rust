@@ -55,3 +55,13 @@ python3 tests/capability_token_reference.py
 - 观察 24 小时，合法连接无异常。
 - 逐台 Node 3 → Node 10 → Node 30。
 - 每台保存二进制哈希、配置快照、服务状态和回滚路径。
+
+## 7 天 WS 基线
+
+MClash 导出 JSON 可使用单个 `ConnectionMetricsSnapshot`、`{"records": [...]}` 或记录数组。每条记录至少包含 UTC `timestamp`、`client_version`、`connect_result`，并按可得性包含 `access_network=wifi/cellular/ethernet/unknown`、`radio=4g/5g/unknown`、`carrier=mobile/unicom/telecom/unknown`、`address_family=ipv4/ipv6`、六阶段耗时、`ech_status` 与 `alpn`。
+
+```bash
+python3 script/ws_baseline_report.py mclash-ws-baseline.json
+```
+
+脚本输出总体与上述维度分组的 p50/p95/p99、失败率、ECH 和 ALPN 分布；检测到 `secret/token/capability/uuid/target/server/host/ssid/bssid/imsi/phone/latitude/longitude` 等键会拒绝输出，防止基线文件夹带敏感数据。无法自动识别运营商或制式时保留 `unknown`，不得为此新增权限或后台采集。
