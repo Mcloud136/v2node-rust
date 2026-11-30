@@ -52,6 +52,8 @@
 - Node 1 生产 Cloudflare 入口已完成短时 `required` 全链路验收：临时测试 UUID + 有效令牌转发成功，无令牌与错误令牌均 404；验收后已恢复 `optional`，临时用户与回显服务已删除。
 - 当前生产访问日志仍只观察到旧 `McloudClient/0.2.0`，MClash 新版本尚未发布；因此**不得**持续切 `required`。
 - 2026-11-30 四台节点已部署能力观测制品 `f158758ca750ef1a58efe2dc2462d71c2bebcec3bb55ad1318fe52136d25601c`，并将 `Log.Level` 设为 `info`；每 60 秒输出 `token_present_total/token_valid_total/requests_total` 固定标签快照。当前四台快照均为 `Optional`、令牌覆盖 0、拒绝 0。备份目录：Node 1 `20261130-174243`、Node 3 `20261130-174715`、Node 10 `20261130-174937`、Node 30 `20261130-175139`（均位于 `/var/backups/v2node-rust/`）。
+- 2026-11-30 四台节点已部署 canonical owner 身份修复制品 `63946f9d3b290e2449f77bef8f169945382bfcd6d5727c98c64e5375bdcf9032`；面板节点配置返回 `network_settings.capability.node_id`，优选子节点使用父节点 identity。备份目录：Node 1 `20261130-185241`、Node 3 `20261130-185559`、Node 10 `20261130-190535`、Node 30 `20261130-191350`。
+- 面板已禁止 v2node 原始模型进入共享文件缓存，并热补丁 `SERVER_API_ALLOW_LEGACY_TOKEN_V2NODE=false` 语义；生产实测 legacy token 对 v2node 被拒绝，四台节点的独立 credential 仍返回 200。其他协议的全局 legacy 兼容未改动。
 
 ### required 切换门禁
 
@@ -62,7 +64,7 @@
 3. 使用有效测试 UUID 完成 required + VLESS Encryption 的生产链路验收；
 4. 完成无令牌、错令牌、过期、重放、跨 Host/path、改 WebSocket Key 负向矩阵；
 5. 确认回滚到 optional 的配置与负责人可用；
-6. `SERVER_API_ALLOW_LEGACY_TOKEN=false`，且所有 v2node 节点均有 active 独立 credential；若其他协议仍需 legacy，必须先把 legacy 路径隔离到非 v2node，不能继续让全局 token 绕过节点隔离。
+6. `SERVER_API_ALLOW_LEGACY_TOKEN_V2NODE=false`，且所有实际 v2node 节点均有 active 独立 credential；全局 `SERVER_API_ALLOW_LEGACY_TOKEN` 仅可在其他协议迁移期间保持开启，不得再覆盖 v2node。
 
 未满足任一项时保持 optional，不因发布完成而自动升级为 required。
 
