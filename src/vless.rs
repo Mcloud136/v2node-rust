@@ -60,7 +60,11 @@ where
     }
 }
 
-async fn serve_plain<S>(stream: S, client_ip: IpAddr, context: Arc<VlessContext>) -> Result<()>
+async fn serve_plain<S>(
+    stream: S,
+    client_ip: IpAddr,
+    context: Arc<VlessContext>,
+) -> Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -80,17 +84,6 @@ where
         bail!("device limit exceeded for user {}", user.uid);
     }
 
-    writer.write_all(&[0u8, 0u8]).await?;
-    writer.flush().await?;
-    debug!(
-        user = user.uid,
-        client_ip = %client_ip,
-        command,
-        %address,
-        port,
-        "VLESS request accepted"
-    );
-
     let link_token = context.cancel.child_token();
     let _registration = context
         .state
@@ -100,6 +93,16 @@ where
 
     match command {
         1 => {
+            writer.write_all(&[0u8, 0u8]).await?;
+            writer.flush().await?;
+            debug!(
+                user = user.uid,
+                client_ip = %client_ip,
+                command,
+                %address,
+                port,
+                "VLESS request accepted"
+            );
             relay_tcp(
                 &mut reader,
                 &mut writer,
@@ -117,6 +120,7 @@ where
                 &mut reader,
                 &mut writer,
                 uuid,
+                user.uid,
                 address,
                 port,
                 &context,
@@ -423,11 +427,40 @@ where
     }
 }
 
+struct UdpSession {
+    socket: Arc<UdpSocket>,
+    target: SocketAddr,
+    uid: i32,
+    started: Instant,
+    write_timeout: Duration,
+}
+
+fn udp_fail(
+    uid: i32,
+    target: &dyn std::fmt::Display,
+    phase: &str,
+    error_kind: &str,
+    started: Instant,
+    error: &dyn std::fmt::Display,
+) -> anyhow::Error {
+    tracing::warn!(
+        user = uid,
+        target = %target,
+        phase,
+        error_kind,
+        elapsed_ms = started.elapsed().as_millis(),
+        error = %error,
+        "UDP relay failed"
+    );
+    anyhow!("UDP {phase} failed for {target}: {error}")
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn relay_udp<R, W>(
     reader: &mut R,
     writer: &mut W,
     uuid: Uuid,
+    uid: i32,
     address: TargetAddress,
     port: u16,
     context: &Arc<VlessContext>,
@@ -438,37 +471,86 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let targets = resolve_targets(&address, port, context.as_ref()).await?;
+    let started = Instant::now();
+    let target_text = format!("{address}:{port}");
+    let targets = resolve_targets(&address, port, context.as_ref())
+        .await
+        .map_err(|error| udp_fail(uid, &target_text, "resolve", "resolve", started, &error))?;
     let target = targets
         .iter()
         .find(|target| target.is_ipv4())
         .or_else(|| targets.first())
         .copied()
-        .ok_or_else(|| anyhow!("no usable address for {address}:{port}"))?;
+        .ok_or_else(|| {
+            udp_fail(
+                uid,
+                &target_text,
+                "resolve",
+                "no_address",
+                started,
+                &"no usable address",
+            )
+        })?;
     let bind = if target.is_ipv4() {
         "0.0.0.0:0"
     } else {
         "[::]:0"
     };
-    let socket = UdpSocket::bind(bind).await.context("bind UDP socket")?;
+    let socket = UdpSocket::bind(bind)
+        .await
+        .map_err(|error| udp_fail(uid, &target, "bind", "bind", started, &error))?;
     socket
         .connect(target)
         .await
-        .with_context(|| format!("connect UDP {target}"))?;
-    debug!(%target, "udp relay started");
-    let socket = Arc::new(socket);
+        .map_err(|error| udp_fail(uid, &target, "connect", "connect", started, &error))?;
+    let session = Arc::new(UdpSession {
+        socket: Arc::new(socket),
+        target,
+        uid,
+        started,
+        write_timeout: Duration::from_secs(context.runtime.drain_timeout_secs.max(1)),
+    });
+
+    // VLESS has no setup-error frame. Delay the success response until the UDP
+    // socket is ready so clients can distinguish EOF-before-success from ACL or
+    // network failure instead of seeing a false success followed by immediate EOF.
+    let response = async {
+        writer.write_all(&[0u8, 0u8]).await?;
+        writer.flush().await
+    };
+    timeout(session.write_timeout, response)
+        .await
+        .map_err(|_| {
+            udp_fail(
+                uid,
+                &target,
+                "response_write",
+                "timeout",
+                started,
+                &"VLESS success response write timeout",
+            )
+        })?
+        .map_err(|error| udp_fail(uid, &target, "response_write", "write", started, &error))?;
+
+    debug!(
+        user = uid,
+        target = %target,
+        phase = "ready",
+        elapsed_ms = started.elapsed().as_millis(),
+        "UDP relay ready"
+    );
     let storage = context.state.counters.storage(uuid);
     let activity = Arc::new(Mutex::new(Instant::now()));
     let up = udp_up(
         reader,
-        socket.clone(),
+        &session,
         &storage,
         bucket.as_deref(),
         &token,
         &activity,
     );
     let down = udp_down(
-        socket,
+        &session,
         writer,
         &storage,
         bucket.as_deref(),
@@ -489,6 +571,7 @@ where
                         .map(|last| last.elapsed())
                         .unwrap_or_default();
                     if idle >= Duration::from_secs(idle_secs) {
+                        debug!(phase = "idle_timeout", "UDP relay idle timeout");
                         watchdog_token.cancel();
                         break;
                     }
@@ -507,7 +590,7 @@ where
 
 async fn udp_up<R>(
     reader: &mut R,
-    socket: Arc<UdpSocket>,
+    session: &UdpSession,
     storage: &TrafficStorage,
     bucket: Option<&RateBucket>,
     token: &CancellationToken,
@@ -522,16 +605,31 @@ where
     loop {
         let length = tokio::select! {
             () = token.cancelled() => return Ok(()),
-            result = reader.read_u16() => result? as usize,
+            result = reader.read_u16() => result.map_err(|error| {
+                udp_fail(
+                    session.uid,
+                    &session.target,
+                    "up_read",
+                    "read",
+                    session.started,
+                    &error,
+                )
+            })? as usize,
         };
-        if length == 0 {
-            continue;
-        }
-        debug!(length, "udp up packet");
+        debug!(user = session.uid, target = %session.target, phase = "up_packet", length, "UDP packet received");
         tokio::select! {
             () = token.cancelled() => return Ok(()),
             result = reader.read_exact(&mut payload[..length]) => {
-                result?;
+                result.map_err(|error| {
+                    udp_fail(
+                        session.uid,
+                        &session.target,
+                        "up_read_payload",
+                        "read",
+                        session.started,
+                        &error,
+                    )
+                })?;
             }
         }
         if let Ok(mut last) = activity.lock() {
@@ -543,16 +641,24 @@ where
         storage.up.fetch_add(length as u64, Ordering::Relaxed);
         tokio::select! {
             () = token.cancelled() => return Ok(()),
-            result = socket.send(&payload[..length]) => {
-                result?;
+            result = session.socket.send(&payload[..length]) => {
+                result.map_err(|error| {
+                    udp_fail(
+                        session.uid,
+                        &session.target,
+                        "up_send",
+                        "send",
+                        session.started,
+                        &error,
+                    )
+                })?;
             }
         }
-        debug!(length, "udp up sent");
     }
 }
 
 async fn udp_down<W>(
-    socket: Arc<UdpSocket>,
+    session: &UdpSession,
     writer: &mut W,
     storage: &TrafficStorage,
     bucket: Option<&RateBucket>,
@@ -566,28 +672,55 @@ where
     loop {
         let read = tokio::select! {
             () = token.cancelled() => return Ok(()),
-            result = socket.recv(&mut buffer) => result?,
+            result = session.socket.recv(&mut buffer) => {
+                result.map_err(|error| {
+                    udp_fail(
+                        session.uid,
+                        &session.target,
+                        "down_recv",
+                        "recv",
+                        session.started,
+                        &error,
+                    )
+                })?
+            }
         };
-        if read == 0 {
-            continue;
-        }
         if let Ok(mut last) = activity.lock() {
             *last = Instant::now();
         }
         if let Some(bucket) = bucket {
             bucket.acquire(read).await;
         }
-        debug!(read, "udp down packet");
+        debug!(user = session.uid, target = %session.target, phase = "down_packet", read, "UDP packet received");
         storage.down.fetch_add(read as u64, Ordering::Relaxed);
         let length = (read.min(u16::MAX as usize) as u16).to_be_bytes();
-        tokio::select! {
-            () = token.cancelled() => return Ok(()),
-            result = async {
-                writer.write_all(&length).await?;
-                writer.write_all(&buffer[..read]).await?;
-                writer.flush().await
-            } => result?,
-        }
+        let write = async {
+            writer.write_all(&length).await?;
+            writer.write_all(&buffer[..read]).await?;
+            writer.flush().await
+        };
+        timeout(session.write_timeout, write)
+            .await
+            .map_err(|_| {
+                udp_fail(
+                    session.uid,
+                    &session.target,
+                    "down_write",
+                    "timeout",
+                    session.started,
+                    &"UDP downstream write timeout",
+                )
+            })?
+            .map_err(|error| {
+                udp_fail(
+                    session.uid,
+                    &session.target,
+                    "down_write",
+                    "write",
+                    session.started,
+                    &error,
+                )
+            })?;
     }
 }
 
@@ -1363,5 +1496,126 @@ mod tests {
             client_reader.read_exact(&mut received).await.unwrap();
             assert_eq!(received, payload, "size {size}");
         }
+    }
+
+    #[tokio::test]
+    async fn udp_setup_failure_does_not_send_success() {
+        let uuid = Uuid::new_v4();
+        let context = Arc::new(VlessContext {
+            state: Arc::new(NodeState::new()),
+            runtime: Arc::new(RuntimeConfig::default()),
+            node: Arc::new(NodeInfo::default()),
+            encryption: None,
+            cancel: CancellationToken::new(),
+        });
+        context.state.users.apply(vec![(
+            uuid,
+            UserEntry {
+                uid: 1,
+                speed_limit: 0,
+                device_limit: 0,
+            },
+        )]);
+        let (mut client, server) = tokio::io::duplex(1024);
+        let task = tokio::spawn(async move {
+            serve(server, None, "203.0.113.7".parse().unwrap(), context).await
+        });
+
+        let request = ipv4_request(uuid, 2, 53, std::net::Ipv4Addr::LOCALHOST, b"");
+        client.write_all(&request).await.unwrap();
+        client.shutdown().await.unwrap();
+        let mut response = Vec::new();
+        client.read_to_end(&mut response).await.unwrap();
+        assert!(response.is_empty(), "failure returned {response:?}");
+        let error = task.await.unwrap().unwrap_err();
+        assert!(error.to_string().contains("resolve"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn udp_zero_length_datagram_is_forwarded() {
+        let uuid = Uuid::new_v4();
+        let echo = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let port = echo.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut buffer = [0u8; 64];
+            let (read, peer) = echo.recv_from(&mut buffer).await.unwrap();
+            assert_eq!(read, 0);
+            echo.send_to(&buffer[..read], peer).await.unwrap();
+        });
+
+        let (client, server) = tokio::io::duplex(1024);
+        let context = context(uuid);
+        let task = tokio::spawn(async move {
+            serve(server, None, "203.0.113.7".parse().unwrap(), context).await
+        });
+        let (mut client_reader, mut client_writer) = tokio::io::split(client);
+        let request = ipv4_request(uuid, 2, port, std::net::Ipv4Addr::LOCALHOST, b"");
+        client_writer.write_all(&request).await.unwrap();
+        let mut response = [0u8; 2];
+        client_reader.read_exact(&mut response).await.unwrap();
+        assert_eq!(response, [0, 0]);
+
+        client_writer.write_all(&0u16.to_be_bytes()).await.unwrap();
+        let mut length = [0u8; 2];
+        timeout(
+            Duration::from_secs(2),
+            client_reader.read_exact(&mut length),
+        )
+        .await
+        .expect("zero-length datagram was not returned")
+        .unwrap();
+        assert_eq!(length, [0, 0]);
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn udp_downstream_write_is_bounded_when_client_stops_reading() {
+        let uuid = Uuid::new_v4();
+        let target = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let port = target.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut buffer = [0u8; 64];
+            let (_, peer) = target.recv_from(&mut buffer).await.unwrap();
+            target.send_to(&[0u8; 64], peer).await.unwrap();
+        });
+
+        let mut runtime = RuntimeConfig::default();
+        runtime.allow_private_targets = true;
+        runtime.drain_timeout_secs = 1;
+        let context = Arc::new(VlessContext {
+            state: Arc::new(NodeState::new()),
+            runtime: Arc::new(runtime),
+            node: Arc::new(NodeInfo::default()),
+            encryption: None,
+            cancel: CancellationToken::new(),
+        });
+        context.state.users.apply(vec![(
+            uuid,
+            UserEntry {
+                uid: 1,
+                speed_limit: 0,
+                device_limit: 0,
+            },
+        )]);
+        let (client, server) = tokio::io::duplex(8);
+        let task = tokio::spawn(async move {
+            serve(server, None, "203.0.113.7".parse().unwrap(), context).await
+        });
+        let (mut client_reader, mut client_writer) = tokio::io::split(client);
+        let request = ipv4_request(uuid, 2, port, std::net::Ipv4Addr::LOCALHOST, b"");
+        client_writer.write_all(&request).await.unwrap();
+        let mut response = [0u8; 2];
+        client_reader.read_exact(&mut response).await.unwrap();
+        assert_eq!(response, [0, 0]);
+        client_writer.write_all(&1u16.to_be_bytes()).await.unwrap();
+        client_writer.write_all(b"x").await.unwrap();
+
+        let result = timeout(Duration::from_secs(3), task)
+            .await
+            .expect("UDP downstream write ignored the configured timeout");
+        assert!(
+            result.unwrap().is_err(),
+            "stalled write should fail the session"
+        );
     }
 }
