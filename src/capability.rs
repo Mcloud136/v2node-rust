@@ -80,6 +80,8 @@ pub struct CapabilitySettings {
     pub max_ttl_sec: u64,
     /// Allowed clock skew in seconds in either direction.
     pub clock_skew_sec: u64,
+    /// Owner node ID bound into tokens; defaults to the configured node ID when absent.
+    pub node_id: Option<u32>,
     /// Preferred signing and verification key.
     pub current: Option<CapabilityKey>,
     /// Previous key accepted during the rotation overlap.
@@ -93,6 +95,7 @@ impl Default for CapabilitySettings {
             header: DEFAULT_HEADER.to_owned(),
             max_ttl_sec: DEFAULT_MAX_TTL_SEC,
             clock_skew_sec: DEFAULT_CLOCK_SKEW_SEC,
+            node_id: None,
             current: None,
             previous: None,
         }
@@ -124,6 +127,9 @@ impl CapabilitySettings {
         }
         if self.clock_skew_sec > MAX_CONFIGURED_TTL_SEC {
             bail!("capability clock_skew_sec must be between 0 and 86400");
+        }
+        if self.node_id == Some(0) {
+            bail!("capability node_id must be greater than zero");
         }
         if self.mode != CapabilityMode::Off {
             let current = self
@@ -1011,6 +1017,7 @@ mod tests {
             header: DEFAULT_HEADER.to_owned(),
             max_ttl_sec: 300,
             clock_skew_sec: 120,
+            node_id: None,
             current: Some(CapabilityKey {
                 kid: "k2026-01".to_owned(),
                 secret: SECRET_B64.to_owned(),

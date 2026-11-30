@@ -881,6 +881,7 @@ mod tests {
             "header": "X-Wxmuma-Capability",
             "max_ttl_sec": 300,
             "clock_skew_sec": 120,
+            "node_id": 10,
             "current": {"kid": "k2026-01", "secret": secret},
             "previous": null
         });
@@ -896,6 +897,7 @@ mod tests {
             ("header", serde_json::json!("bad header")),
             ("max_ttl_sec", serde_json::json!(0)),
             ("clock_skew_sec", serde_json::json!(86401)),
+            ("node_id", serde_json::json!(0)),
             ("current", serde_json::json!({"kid": "", "secret": secret})),
             ("current", serde_json::json!({"kid": "k", "secret": "AA"})),
         ] {

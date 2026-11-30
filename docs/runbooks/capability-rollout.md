@@ -61,7 +61,8 @@
 2. optional 阶段无 capability 拒绝率异常、无合法连接失败率上升；
 3. 使用有效测试 UUID 完成 required + VLESS Encryption 的生产链路验收；
 4. 完成无令牌、错令牌、过期、重放、跨 Host/path、改 WebSocket Key 负向矩阵；
-5. 确认回滚到 optional 的配置与负责人可用。
+5. 确认回滚到 optional 的配置与负责人可用；
+6. `SERVER_API_ALLOW_LEGACY_TOKEN=false`，且所有 v2node 节点均有 active 独立 credential；若其他协议仍需 legacy，必须先把 legacy 路径隔离到非 v2node，不能继续让全局 token 绕过节点隔离。
 
 未满足任一项时保持 optional，不因发布完成而自动升级为 required。
 

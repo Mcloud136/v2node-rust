@@ -76,6 +76,7 @@ MAC 使用成熟密码学库，校验使用常量时间比较。
 - nonce 键为 `node_id + nonce`，原子消费；并发重复请求只能有一个成功。
 - nonce 表有最大容量；满时 fail-closed。
 - 过期清理不得在握手热路径扫描整个表。
+- `node_id` 使用面板下发的 canonical owner ID（`network_settings.capability.node_id`）；旧面板未提供时回退到配置节点 ID，保证独立子节点与父节点订阅身份一致。
 
 ## 验证顺序
 

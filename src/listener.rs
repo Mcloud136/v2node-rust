@@ -78,7 +78,12 @@ impl ListenerConfig {
             .ok_or_else(|| anyhow!("network_settings.path is empty"))?
             .to_owned();
         let node_id = u32::try_from(node.id).unwrap_or_default();
-        let capability = CapabilityValidator::from_settings(node.capability_settings(), node_id)?;
+        let capability_node_id = node
+            .capability_settings()
+            .and_then(|settings| settings.node_id)
+            .unwrap_or(node_id);
+        let capability =
+            CapabilityValidator::from_settings(node.capability_settings(), capability_node_id)?;
         Ok(Self {
             bind: SocketAddr::new(ip, node.server_port),
             path,
@@ -763,6 +768,7 @@ mod tests {
             header: "X-Wxmuma-Capability".to_owned(),
             max_ttl_sec: 300,
             clock_skew_sec: 120,
+            node_id: None,
             current: Some(crate::capability::CapabilityKey {
                 kid: "current".to_owned(),
                 secret: CAPABILITY_SECRET.to_owned(),
@@ -1557,6 +1563,40 @@ mod tests {
         assert_eq!(
             capability_status(capability_request(port, "/cdn-api", host), "bad").await,
             StatusCode::SWITCHING_PROTOCOLS
+        );
+
+        cancel.cancel();
+        listener.wait().await;
+    }
+
+    #[tokio::test]
+    async fn capability_owner_node_id_allows_child_listener() {
+        let mut node = capability_node(CapabilityMode::Required);
+        node.id = 11;
+        node.network_settings
+            .as_mut()
+            .unwrap()
+            .capability
+            .as_mut()
+            .unwrap()
+            .node_id = Some(10);
+        let (listener, cancel) = start_capability_listener(node, None).await;
+        let port = listener.local_addr.port();
+        let host = "hk2.wxmuma.cc.cd";
+        let now = unix_time_now();
+
+        let owner_request = capability_request(port, "/cdn-api", host);
+        let owner_token = sign_capability_request(&owner_request, "current", 10, now, now + 300);
+        assert_eq!(
+            capability_status(owner_request, &owner_token).await,
+            StatusCode::SWITCHING_PROTOCOLS
+        );
+
+        let child_request = capability_request(port, "/cdn-api", host);
+        let child_token = sign_capability_request(&child_request, "current", 11, now, now + 300);
+        assert_eq!(
+            capability_status(child_request, &child_token).await,
+            StatusCode::NOT_FOUND
         );
 
         cancel.cancel();
