@@ -315,6 +315,7 @@ import sys
 path = sys.argv[1]
 state = json.load(open(path, encoding="utf-8"))
 state["users"]["users"] = [u for u in state["users"]["users"] if u["id"] != 2]
+state["etag"] = str(int(state.get("etag", "1")) + 1)
 json.dump(state, open(path, "w", encoding="utf-8"))
 PY
 sleep 5
