@@ -34,6 +34,19 @@ bash install.sh --api-host https://panel.example/ --node-id 10 --api-key <key> \
 
 unit 只有在对应配置存在且 Xray `run -test` 通过时才自动启动；否则只安装并告警。
 
+Xray 回环配置可用脚本生成（decryption 从文件读取，输出 0600，并在本机通过 `xray run -test`）：
+
+```bash
+sudo bash script/render-xray-config.sh \
+  --xhttp-port 10002 --api-port 10085 --path /xhttp \
+  --decryption-file /etc/xray/decryption.txt \
+  --out /etc/xray/config.json
+```
+
+- 脚本只生成单个加密策略的 inbound；加密/非加密用户必须分别生成不同端口/path 的配置。
+- `decryption.txt` 是服务端密钥，权限必须是 0600，不能进日志/工单。
+- 脚本禁止非 `packet-up` 模式，并强制 XHTTP/API 仅监听 `127.0.0.1`。
+
 ## 面板节点配置
 
 ```json
