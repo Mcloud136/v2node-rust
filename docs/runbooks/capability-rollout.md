@@ -68,8 +68,20 @@
 
 未满足任一项时保持 optional，不因发布完成而自动升级为 required。
 
+### required 切换步骤
+
+对 Node 1 → Node 3 → Node 10 → Node 30 逐台执行，不得批量切换：
+
+1. 记录切换前时间、运行二进制 SHA-256、`optional` 周期快照、当前 capability version 与备份路径。
+2. 使用管理员已认证会话调用 `POST /api/v1/<adminPrefix>/server/v2node/capability`，请求体为 `{"server_id": <node_id>, "action": "update", "mode": "required"}`；不得使用节点 API token 或 legacy token 代替管理员认证。
+3. `GET /api/v1/<adminPrefix>/server/v2node/capability?server_id=<node_id>` 确认返回 `mode=required`，secret 仍为 `********`。
+4. 执行无令牌、错令牌、过期、重放、跨 Host/path、改 WebSocket Key 负向矩阵，全部不得 101；使用有效测试 UUID 完成 TCP/UDP + VLESS Encryption 正向验收。
+5. 连续观察 24 小时：`token_valid_total / requests_total`、拒绝率、合法连接失败率、分段指标与错误日志均不得异常。
+6. 任一门禁失败，立即按下方回滚切回 `optional`，记录失败原因后再决定是否重试。
+
 ## 回滚
 
+- 使用同一管理员 capability 接口提交 `{"server_id": <node_id>, "action": "update", "mode": "optional"}`；确认节点配置拉取到 `optional` 且旧客户端无令牌握手恢复。
 - 节点切回 `optional` 或 `off`。
 - 恢复 previous 密钥。
 - 客户端切回上一版本。
