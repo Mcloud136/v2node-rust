@@ -374,6 +374,17 @@ impl LinkManager {
         }
         result
     }
+
+    pub fn has_ip(&self, uuid: Uuid, ip: IpAddr) -> bool {
+        self.links
+            .get(&uuid)
+            .map(|links| {
+                links
+                    .iter()
+                    .any(|entry| entry.value().client_ip == Some(ip))
+            })
+            .unwrap_or(false)
+    }
 }
 
 pub struct LinkRegistration {
@@ -469,5 +480,20 @@ mod tests {
         limiter.update_alive(alive);
         assert!(!limiter.check_and_register(uuid, 1, "203.0.113.7".parse().unwrap(), 2));
         assert!(limiter.check_and_register(uuid, 1, "203.0.113.7".parse().unwrap(), 3));
+    }
+
+    #[test]
+    fn link_manager_matches_active_ip_per_user() {
+        let links = Arc::new(LinkManager::new());
+        let uuid = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let ip: IpAddr = "203.0.113.7".parse().unwrap();
+        let other_ip: IpAddr = "203.0.113.8".parse().unwrap();
+        let registration = links.register(uuid, CancellationToken::new(), Some(ip));
+        assert!(links.has_ip(uuid, ip));
+        assert!(!links.has_ip(uuid, other_ip));
+        assert!(!links.has_ip(other, ip));
+        drop(registration);
+        assert!(!links.has_ip(uuid, ip));
     }
 }

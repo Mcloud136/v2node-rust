@@ -119,6 +119,10 @@ pub struct NetworkSettings {
 pub struct BridgeSettings {
     #[serde(default)]
     pub port: u16,
+    /// Xray VLESS fallback mode: Xray forwards the original VLESS stream with a
+    /// PROXY v2 header and does not authenticate or sync users itself.
+    #[serde(default)]
+    pub fallback: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -378,6 +382,12 @@ impl NodeInfo {
         self.network_settings
             .as_ref()
             .and_then(|settings| settings.bridge.as_ref())
+    }
+
+    pub fn bridge_fallback(&self) -> bool {
+        self.bridge_settings()
+            .map(|bridge| bridge.fallback)
+            .unwrap_or(false)
     }
 
     pub fn xray_settings(&self) -> Option<&XraySettings> {
@@ -973,6 +983,12 @@ mod tests {
             info.bridge_settings().map(|bridge| bridge.port),
             Some(21011)
         );
+        info.validate_for_m1().unwrap();
+
+        let mut fallback = value.clone();
+        fallback["network_settings"]["bridge"]["fallback"] = serde_json::json!(true);
+        let info: NodeInfo = serde_json::from_value(fallback).unwrap();
+        assert!(info.bridge_fallback());
         info.validate_for_m1().unwrap();
 
         let mut missing = value.clone();

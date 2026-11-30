@@ -1,9 +1,9 @@
 # ADR：XHTTP Sidecar 的多用户身份、真实 IP 与记账传播
 
-- 状态：Superseded（v3.0 首版采用每用户 outbound + Rust Bridge，不实现元数据网关；本 ADR 的网关/真实 IP 设计保留为设备数语义必须保留时的未来选项）
+- 状态：Superseded（2026-12-01 真实 IP 采用 `ADR-xhttp-real-ip.md` 的 Xray fallback + PROXY v2；本 ADR 的元数据网关/HMAC 保留为未来选项）
 - 日期：2026-11-30
 - 范围：Xray XHTTP/H3 sidecar 到 Rust VLESS 入站之间的可信元数据
-- 关联：`ADR-xhttp-poc.md`、`docs/benchmark-results/2026-11-30-xhttp-loopback-poc.md`
+- 关联：`ADR-xhttp-poc.md`、`ADR-xhttp-real-ip.md`、`docs/benchmark-results/2026-11-30-xhttp-loopback-poc.md`
 
 ## 背景
 

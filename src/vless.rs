@@ -92,9 +92,12 @@ where
             .await
             .map_err(|_| anyhow!("VLESS handshake timeout"))??;
 
-    // The XHTTP bridge only sees the sidecar loopback address; skipping the
-    // IP-based device limiter avoids reporting 127.0.0.1 as a real device.
+    // Default sidecar mode only sees the loopback peer and skips IP-based
+    // device tracking. Fallback mode passes a trusted PROXY source IP and
+    // enables the normal limiter/online path.
+    let same_ip_active = report_online && context.state.links.has_ip(uuid, client_ip);
     if report_online
+        && !same_ip_active
         && !context
             .state
             .limiter

@@ -11,13 +11,19 @@ OUTPUT=/etc/xray/config.json
 DECRYPTION_FILE=""
 TLS_CERT=""
 TLS_KEY=""
+BRIDGE_PORT=""
+TRUSTED_XFF_MARKER=""
 
 usage() {
     cat <<EOF
 用法: $0 [选项]
 
-生成仅监听 127.0.0.1 的 Xray XHTTP sidecar 配置；用户/outbound/路由由 Rust
-通过 gRPC 同步，配置中不写静态用户，也不向面板上报。
+生成仅监听 127.0.0.1 的 Xray XHTTP sidecar 配置，不向面板上报。
+
+默认模式下用户/outbound/路由由 Rust 通过 gRPC 同步，配置中不写静态用户。
+--bridge-port 启用 Xray VLESS fallback 模式：Xray 不认证用户，而是把完整
+VLESS 请求（Rust 负责解密）连同 PROXY v2 真实 IP 交给 Rust Bridge；此时
+必须同时配置 Rust 节点 bridge.fallback=true。
 
 默认 stream-up，并通过 TLS/H2 回源（Cloudflare 命名 Tunnel 必须
 http2Origin: true）。仅本地实验才可省略 --tls-cert/--tls-key 使用明文。
@@ -28,9 +34,11 @@ http2Origin: true）。仅本地实验才可省略 --tls-cert/--tls-key 使用�
   --inbound-tag TAG        XHTTP inbound tag（默认 $INBOUND_TAG）
   --path PATH              XHTTP 路径（默认 $XHTTP_PATH）
   --mode MODE              stream-up（默认）或 packet-up（兼容/实验）
+  --bridge-port PORT       启用 fallback 桥接；Xray 将 VLESS + PROXY v2 交给 Rust
+  --trusted-xff-marker N   fallback 模式信任的 secret 头名；缺失则忽略 X-Forwarded-For
   --tls-cert FILE          TLS 证书（启用 H2 回源时必填）
   --tls-key FILE           TLS 私钥（启用 H2 回源时必填）
-  --decryption-file FILE   服务端 decryption 串文件（不传则为 none）
+  --decryption-file FILE   默认模式的服务端 decryption 串文件（不传则为 none）
   --out FILE               输出文件（默认 $OUTPUT，权限 0600）
   -h, --help               显示帮助
 EOF
@@ -48,6 +56,8 @@ while [ $# -gt 0 ]; do
         --inbound-tag) INBOUND_TAG=${2:-}; shift 2 ;;
         --path) XHTTP_PATH=${2:-}; shift 2 ;;
         --mode) MODE=${2:-}; shift 2 ;;
+        --bridge-port) BRIDGE_PORT=${2:-}; shift 2 ;;
+        --trusted-xff-marker) TRUSTED_XFF_MARKER=${2:-}; shift 2 ;;
         --tls-cert) TLS_CERT=${2:-}; shift 2 ;;
         --tls-key) TLS_KEY=${2:-}; shift 2 ;;
         --decryption-file) DECRYPTION_FILE=${2:-}; shift 2 ;;
@@ -63,11 +73,27 @@ for port in "$XHTTP_PORT" "$API_PORT"; do
     esac
     [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || die "端口越界：$port"
 done
+if [ -n "$BRIDGE_PORT" ]; then
+    case "$BRIDGE_PORT" in
+        ''|*[!0-9]*) die "bridge 端口必须是数字：$BRIDGE_PORT" ;;
+    esac
+    [ "$BRIDGE_PORT" -ge 1 ] && [ "$BRIDGE_PORT" -le 65535 ] || die "bridge 端口越界：$BRIDGE_PORT"
+    [ "$BRIDGE_PORT" != "$XHTTP_PORT" ] && [ "$BRIDGE_PORT" != "$API_PORT" ] || die "bridge 端口不能与 XHTTP/API 相同"
+    [ -z "$DECRYPTION_FILE" ] || die "fallback 模式由 Rust 解密，不能同时使用 --decryption-file"
+fi
 [ "$XHTTP_PORT" != "$API_PORT" ] || die "XHTTP 与 API 端口不能相同"
 case "$MODE" in
     stream-up|packet-up) ;;
     *) die "mode 仅支持 stream-up 或 packet-up" ;;
 esac
+if [ -n "$TRUSTED_XFF_MARKER" ]; then
+    case "$TRUSTED_XFF_MARKER" in
+        ''|*[!A-Za-z0-9-]*) die "trusted-xff-marker 必须是 HTTP 头 token" ;;
+    esac
+    [ -n "$BRIDGE_PORT" ] || die "--trusted-xff-marker 仅用于 --bridge-port fallback 模式"
+elif [ -n "$BRIDGE_PORT" ]; then
+    echo "警告：fallback 模式未配置 --trusted-xff-marker，真实 IP 只能依赖回环地址；生产不得如此" >&2
+fi
 if [ -n "$TLS_CERT" ] || [ -n "$TLS_KEY" ]; then
     [ -n "$TLS_CERT" ] && [ -n "$TLS_KEY" ] || die "TLS 证书与私钥必须同时提供"
     [ -f "$TLS_CERT" ] || die "TLS 证书不存在：$TLS_CERT"
@@ -99,6 +125,17 @@ json_escape() {
 decryption_json=$(json_escape "$decryption")
 tag_json=$(json_escape "$INBOUND_TAG")
 path_json=$(json_escape "$XHTTP_PATH")
+if [ -n "$BRIDGE_PORT" ]; then
+    settings_json='"clients": [], "decryption": "none", "fallbacks": [{"dest": "127.0.0.1:'"$BRIDGE_PORT"'", "xver": 2}]'
+else
+    settings_json='"clients": [], "decryption": "'"$decryption_json"'"'
+fi
+if [ -n "$TRUSTED_XFF_MARKER" ]; then
+    marker_json=$(json_escape "$TRUSTED_XFF_MARKER")
+    sockopt_json='"sockopt": {"trustedXForwardedFor": ["'"$marker_json"'"]},'
+else
+    sockopt_json=""
+fi
 if [ -n "$TLS_CERT" ]; then
     tls_cert_json=$(json_escape "$TLS_CERT")
     tls_key_json=$(json_escape "$TLS_KEY")
@@ -130,10 +167,11 @@ cat > "$tmp" <<EOF
       "listen": "127.0.0.1",
       "port": $XHTTP_PORT,
       "protocol": "vless",
-      "settings": {"clients": [], "decryption": "$decryption_json"},
+      "settings": {$settings_json},
       "streamSettings": {
         "network": "xhttp",
         $security_json
+        $sockopt_json
         "xhttpSettings": {"path": "$path_json", "mode": "$MODE"}
       }
     }
@@ -153,4 +191,6 @@ chmod 600 "$tmp"
 mv -f "$tmp" "$OUTPUT"
 trap - EXIT
 echo "已生成：$OUTPUT（仅回环，权限 0600）"
-echo "XHTTP=127.0.0.1:$XHTTP_PORT API=127.0.0.1:$API_PORT path=$XHTTP_PATH mode=$MODE tag=$INBOUND_TAG tls=$([ -n "$TLS_CERT" ] && echo h2 || echo none)"
+bridge_out=""
+[ -z "$BRIDGE_PORT" ] || bridge_out=" bridge=127.0.0.1:$BRIDGE_PORT mark=$TRUSTED_XFF_MARKER"
+echo "XHTTP=127.0.0.1:$XHTTP_PORT API=127.0.0.1:$API_PORT path=$XHTTP_PATH mode=$MODE tag=$INBOUND_TAG tls=$([ -n "$TLS_CERT" ] && echo h2 || echo none)$bridge_out"

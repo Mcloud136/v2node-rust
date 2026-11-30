@@ -1017,6 +1017,7 @@ mod tests {
         let config = Arc::new(BridgeConfig {
             bind: "127.0.0.1:0".parse().unwrap(),
             connection_limit: None,
+            fallback: false,
         });
         let cancel = CancellationToken::new();
         let bridge = BridgeListener::start(config, vless_context(uuid), cancel.clone())

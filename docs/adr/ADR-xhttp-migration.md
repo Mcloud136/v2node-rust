@@ -2,7 +2,7 @@
 
 - 状态：Accepted（2026-12-01 选定 stream-up 主路线；服务端/客户端验证完成；生产灰度仍为 No-Go）
 - 日期：2026-12-01
-- 关联：`ADR-xhttp-poc.md`、`ADR-xhttp-identity-propagation.md`、`docs/runbooks/xhttp.md`、`docs/benchmark-results/2026-12-01-xhttp-cf-mode-comparison.md`、计划 `lucid-sea-carp.md`
+- 关联：`ADR-xhttp-poc.md`、`ADR-xhttp-identity-propagation.md`、`ADR-xhttp-real-ip.md`、`docs/runbooks/xhttp.md`、`docs/benchmark-results/2026-12-01-xhttp-cf-mode-comparison.md`、计划 `lucid-sea-carp.md`
 
 ## 背景
 
@@ -27,8 +27,9 @@
 
 - 每用户保留原 UUID；Xray inbound 使用稳定内部 email `user:<id>`。
 - 每用户独立 outbound（原 UUID）连接到回环 `127.0.0.1:<bridge_port>` 的 Rust VLESS Bridge；RoutingService 按 email 路由。
+- 可信真实 IP 节点改用 Xray transport-only fallback 模式（`bridge.fallback=true`）：Xray 不认证用户，`clients: []` + `fallback xver=2` 把完整 VLESS 流和 PROXY v2 源地址交给 Rust；详见 `ADR-xhttp-real-ip.md`。默认每用户 outbound 模式保留用于无真实 IP 要求的节点。
 - Rust 再次校验原 UUID/加密，并唯一执行配额、到期、禁用、撤销、限速与流量记账。
-- Xray 不配置 Stats/API 上报，不接面板 token；删除用户不得只依赖 `RemoveUser`。
+- Xray 不配置 Stats/API 上报，不接面板 token；删除用户不得只依赖 `RemoveUser`。fallback 模式下 Xray 不同步用户，撤销只需 Rust 原子生效。
 - sidecar 状态机：`Absent → Preparing → Active → Disabling → Disabled`，异常 `Error → Reconciling`；tag 确定性生成。
 - 新增顺序 outbound → routing → inbound user；禁用顺序 inbound user → routing → outbound。
 - 每轮 poll 对比 Xray inbound 用户数；Xray 重启（计数归零）或部分状态不一致时全量重放；新增为 upsert。
@@ -53,7 +54,7 @@
 - UDP 未验证前 XHTTP 节点视为 TCP-only；依赖 UDP 的用户继续 WS。
 - Cloudflare 生产目标是客户端 H2 + stream-up，且回源必须为 TLS/H2；packet-up 仅保留为实验/兼容模式。
 - stream-up 的硬前提：Xray XHTTP inbound 启用 TLS + ALPN h2（真实证书/受信 CA），cloudflared ingress 使用 `https://127.0.0.1:<port>` 并设置 `originRequest.http2Origin: true` 与 `originRequest.originServerName: <证书域名>`。H1 明文回源下 stream-up 会 30s 无数据超时，切换隧道 transport（QUIC/HTTP2）无效。
-- 设备数语义未恢复：Bridge 侧源 IP 为 `127.0.0.1`，不得把它伪装成真实设备 IP；首版 Bridge **不执行 IP 设备数限制且不上报在线 IP**，速度限制仍生效。若业务必须保留“按 IP 设备数”，真实 IP/身份断言是独立 P0，未完成则 XHTTP 生产灰度为 No-Go；若接受新语义，需改为并发会话数并同步修改面板描述与验收。
+- 设备数语义：默认每用户 outbound 模式下 Bridge 只看到 `127.0.0.1`，**不执行 IP 设备数限制且不上报在线 IP**，不得把回环地址伪装成设备 IP。可信真实 IP 节点使用 fallback 模式 + Cloudflare Transform Rule 覆盖 `X-Forwarded-For` 为 `cf.connecting_ip` 并携带 secret 标记头；Rust 解析 PROXY v2 后恢复设备限制与在线 IP。标记缺失时 Rust 拒绝回环 PROXY 源，失败关闭，不静默绕过设备限制。
 
 ### 6. 部署
 
@@ -84,13 +85,14 @@
 - 规模：100/1,000/5,000 用户启动同步 1.0/4.6/21.9s，RSS 29/59MB（5,000）；首尾用户流量通过；5,000 用户重启重建 15.6s。
 - Mihomo v1.19.33：VLESS Encryption + XHTTP + TLS + packet-up 访问公网 HTTP 200；错误 encryption 失败关闭。
 - Clash Verge 2.5.10（本机安装）内置 Mihomo 1.19.33，订阅 UA 为 `clash-verge/v2.5.10`；面板能力门已放行该 UA，旧版继续 WS。
+- 可信真实 IP（stream-up 回环 E2E）：Xray fallback + `xver=2` 把 PROXY v2 源地址和完整 VLESS 流交给 Rust；真实 IP 上报、设备限制、同 IP 放行、无标记失败关闭、加密与记账全部通过（`tests/xhttp_real_ip.sh`）。
 - Cloudflare：四台生产 cloudflared 均为配置文件的 H1 明文回源；Quick Tunnel 会缓冲流式响应（SSE 8s 0 字节），不能用于 XHTTP 验收。
 - 命名 Tunnel + H2 回源：stream-up 经完整 CF 链路 HTTP 200/577B/约 2.1s；packet-up 约 1.8s；HK/CF 全链路 Mihomo stream-up 含加密、Rust 鉴权/记账可用。
 
 ## 后果与未决
 
 - 每用户 outbound/routing 为 O(N)：5,000 对象可用，但同步/重建是秒级操作，需在灰度观察。
-- 不保留真实设备 IP；设备数/在线 IP 语义待产品决定。
+- 不保留真实设备 IP 的默认模式仍存在；设备数/在线 IP 只在 `bridge.fallback=true` + Cloudflare 规则生效时恢复。
 - Cloudflare 命名 Tunnel 的 Access/WAF/Cache Bypass 未验收；Quick Tunnel 的负结果不代表命名 Tunnel。
 - Shadowrocket 兼容性未验证，按“暂缓/未验证”处理；MClash 仅实现 packet-up，stream-up 未实现，且未发布、非本轮门禁。
 - UDP 未支持，不能宣称 XHTTP 已完全替代 WS。
@@ -101,6 +103,6 @@
 
 1. 独立测试域名 + 命名 Tunnel 的 stream-up（TLS/H2 回源）与 packet-up 对照通过；
 2. 计划迁移的客户端（Clash Verge/Mihomo 必须；Shadowrocket 暂缓）通过 Encryption + XHTTP + TLS + stream-up 组合；MClash 不作为门禁；
-3. 设备数/IP 语义有明确结论；
+3. 设备数/IP 语义已验证：fallback 模式 + Cloudflare Transform Rule 的真实 IP 链路通过，且标记缺失时失败关闭；生产规则仍待部署验证；
 4. 5,000 用户故障恢复、批量禁用与账单对账通过；
 5. WS 回退演练不改 UUID/密钥/账本。

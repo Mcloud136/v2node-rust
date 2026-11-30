@@ -157,7 +157,7 @@ impl NodeRuntime {
         ensure_acme_certificate(&acme, &node_info, &runtime, &tls).await;
         tls.apply_node(&node_info, &runtime)?;
         let node_info = Arc::new(ArcSwap::from_pointee(node_info));
-        let xray = if node_info.load_full().is_xhttp() {
+        let xray = if node_info.load_full().is_xhttp() && !node_info.load_full().bridge_fallback() {
             let runtime = Arc::new(XrayRuntime::connect(&node_info.load_full()).await?);
             runtime.sync_users(&users).await?;
             Some(runtime)
