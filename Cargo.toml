@@ -50,6 +50,7 @@ http = "1.4.0"
 instant-acme = "0.8.5"
 ml-kem = { version = "0.3.4", features = ["getrandom"] }
 parking_lot = "0.13.0"
+prost = "0.14.6"
 rand = "0.10.3"
 rcgen = "0.14.10"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "gzip", "query"] }
@@ -64,12 +65,19 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "t
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["tls12", "aws_lc_rs", "logging"] }
 tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-native-roots"] }
 tokio-util = { version = "0.7.20", features = ["rt"] }
+tonic = "0.14.6"
+tonic-prost = "0.14.6"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "registry", "fmt", "ansi"] }
 uuid = { version = "1.29.2", features = ["serde", "v4"] }
 x25519-dalek = { version = "3.0.0", features = ["static_secrets", "getrandom"] }
 x509-parser = "0.18.1"
 v2node-proto = { path = "crates/v2node-proto" }
+
+[build-dependencies]
+prost-build = "0.14.6"
+protoc-bin-vendored = "3"
+tonic-prost-build = "0.14.6"
 
 [dev-dependencies]
 aes-gcm = "0.11.1"
