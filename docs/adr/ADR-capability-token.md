@@ -178,3 +178,9 @@ nonce=f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff
 - required 下，无令牌、错令牌、过期、篡改、重放、跨节点、跨 Host/path、改 WebSocket Key 均不得返回 101。
 - 有效令牌继续通过现有 VLESS Encryption 与 UUID 鉴权。
 - secret 不进入 profile、Debug、日志、崩溃转储和通用订阅。
+
+## XHTTP 范围（2026-12-01）
+
+- 能力令牌只适用于 WS；XHTTP 不使用 `X-Wxmuma-Capability`，不能把 `required` 模式直接迁移到 XHTTP。
+- 私有 MClash 通道在支持 XHTTP 前不接收 XHTTP 节点；WS 的 ALPN/能力头不与 XHTTP 混用。
+- XHTTP 的入口保护依赖 Cloudflare/TLS/路径隔离与客户端能力门控，详见 `ADR-xhttp-migration.md`。
