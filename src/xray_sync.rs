@@ -176,6 +176,7 @@ pub struct UserSpec {
     pub user_id: i32,
     pub uuid: Uuid,
     pub bridge_port: u16,
+    pub encryption: String,
 }
 
 impl UserSpec {
@@ -191,7 +192,13 @@ impl UserSpec {
 /// a missing object must not fail. The real implementation talks to the
 /// loopback Xray API; tests use an in-memory fake.
 pub trait XrayApi {
-    async fn add_outbound(&self, tag: &str, uuid: Uuid, bridge_port: u16) -> anyhow::Result<()>;
+    async fn add_outbound(
+        &self,
+        tag: &str,
+        uuid: Uuid,
+        bridge_port: u16,
+        encryption: &str,
+    ) -> anyhow::Result<()>;
     async fn remove_outbound(&self, tag: &str) -> anyhow::Result<()>;
     async fn add_routing(&self, tag: &str, email: &str, outbound_tag: &str) -> anyhow::Result<()>;
     async fn remove_routing(&self, tag: &str) -> anyhow::Result<()>;
@@ -245,7 +252,12 @@ impl<A: XrayApi> XraySync<A> {
     ) -> anyhow::Result<()> {
         if !record.outbound {
             self.api
-                .add_outbound(&record.outbound_tag(), spec.uuid, spec.bridge_port)
+                .add_outbound(
+                    &record.outbound_tag(),
+                    spec.uuid,
+                    spec.bridge_port,
+                    &spec.encryption,
+                )
                 .await?;
             record.mark_object(SyncObject::Outbound, true)?;
         }
@@ -450,6 +462,7 @@ mod tests {
             tag: &str,
             _uuid: Uuid,
             _bridge_port: u16,
+            _encryption: &str,
         ) -> anyhow::Result<()> {
             self.record(format!("add-out:{tag}"))
         }
@@ -485,6 +498,7 @@ mod tests {
             user_id: 7,
             uuid: Uuid::nil(),
             bridge_port: 21011,
+            encryption: "mlkem768x25519plus.native.1rtt.test".to_owned(),
         }
     }
 

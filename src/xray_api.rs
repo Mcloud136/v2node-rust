@@ -1,11 +1,344 @@
-//! Generated Xray API bindings.
+//! Loopback Xray control-plane client.
 //!
-//! The `.proto` sources are vendored from XTLS/Xray-core; see
-//! `proto/xray/README.md` for the exact commit and license. Generated at build
-//! time by `build.rs` into `OUT_DIR`.
+//! The generated bindings come from the vendored Xray protos; see
+//! `proto/xray/README.md`. This client only talks to `127.0.0.1`/`::1` and is
+//! used by [`crate::xray_sync::XraySync`] to mirror panel users.
 
 #![allow(dead_code)]
 
 pub mod generated {
     include!(concat!(env!("OUT_DIR"), "/_includes.rs"));
+}
+
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow, bail};
+use prost::Message as ProstMessage;
+use tonic::transport::{Channel, Endpoint};
+use uuid::Uuid;
+
+use crate::xray_sync::XrayApi;
+
+use generated::xray::{
+    app::{
+        proxyman::command::{
+            AddOutboundRequest, AddUserOperation, AlterInboundRequest, RemoveOutboundRequest,
+            RemoveUserOperation, handler_service_client::HandlerServiceClient,
+        },
+        router::{
+            RoutingRule,
+            command::{
+                AddRuleRequest, RemoveRuleRequest, routing_service_client::RoutingServiceClient,
+            },
+            routing_rule::TargetTag,
+        },
+    },
+    common::{
+        net::{IpOrDomain, ip_or_domain::Address},
+        protocol::{ServerEndpoint, User},
+        serial::TypedMessage,
+    },
+    core::OutboundHandlerConfig,
+    proxy::vless::{Account, outbound::Config as VlessOutboundConfig},
+};
+
+#[derive(Debug, Clone)]
+pub struct XrayApiConfig {
+    pub endpoint: String,
+    pub inbound_tag: String,
+    pub timeout: Duration,
+}
+
+impl Default for XrayApiConfig {
+    fn default() -> Self {
+        Self {
+            endpoint: "http://127.0.0.1:10085".to_owned(),
+            inbound_tag: "xhttp-in".to_owned(),
+            timeout: Duration::from_secs(5),
+        }
+    }
+}
+
+pub struct XrayGrpcApi {
+    handler: HandlerServiceClient<Channel>,
+    routing: RoutingServiceClient<Channel>,
+    inbound_tag: String,
+}
+
+impl XrayGrpcApi {
+    pub async fn connect(config: XrayApiConfig) -> Result<Self> {
+        ensure_loopback(&config.endpoint)?;
+        let channel = Endpoint::from_shared(config.endpoint.clone())
+            .with_context(|| format!("invalid xray api endpoint {}", config.endpoint))?
+            .timeout(config.timeout)
+            .connect()
+            .await
+            .context("connect xray api")?;
+        Ok(Self {
+            handler: HandlerServiceClient::new(channel.clone()),
+            routing: RoutingServiceClient::new(channel),
+            inbound_tag: config.inbound_tag,
+        })
+    }
+}
+
+impl XrayApi for XrayGrpcApi {
+    async fn add_outbound(
+        &self,
+        tag: &str,
+        uuid: Uuid,
+        bridge_port: u16,
+        encryption: &str,
+    ) -> Result<()> {
+        let mut client = self.handler.clone();
+        client
+            .add_outbound(add_outbound_request(tag, uuid, bridge_port, encryption))
+            .await
+            .context("xray add_outbound")?;
+        Ok(())
+    }
+
+    async fn remove_outbound(&self, tag: &str) -> Result<()> {
+        let mut client = self.handler.clone();
+        client
+            .remove_outbound(RemoveOutboundRequest {
+                tag: tag.to_owned(),
+            })
+            .await
+            .context("xray remove_outbound")?;
+        Ok(())
+    }
+
+    async fn add_routing(&self, tag: &str, email: &str, outbound_tag: &str) -> Result<()> {
+        let mut client = self.routing.clone();
+        client
+            .add_rule(add_rule_request(tag, email, outbound_tag))
+            .await
+            .context("xray add_rule")?;
+        Ok(())
+    }
+
+    async fn remove_routing(&self, tag: &str) -> Result<()> {
+        let mut client = self.routing.clone();
+        client
+            .remove_rule(RemoveRuleRequest {
+                rule_tag: tag.to_owned(),
+            })
+            .await
+            .context("xray remove_rule")?;
+        Ok(())
+    }
+
+    async fn add_inbound_user(&self, email: &str, uuid: Uuid) -> Result<()> {
+        let mut client = self.handler.clone();
+        client
+            .alter_inbound(add_user_request(&self.inbound_tag, email, uuid))
+            .await
+            .context("xray add inbound user")?;
+        Ok(())
+    }
+
+    async fn remove_inbound_user(&self, email: &str) -> Result<()> {
+        let mut client = self.handler.clone();
+        client
+            .alter_inbound(remove_user_request(&self.inbound_tag, email))
+            .await
+            .context("xray remove inbound user")?;
+        Ok(())
+    }
+}
+
+fn ensure_loopback(endpoint: &str) -> Result<()> {
+    let rest = endpoint
+        .strip_prefix("http://")
+        .ok_or_else(|| anyhow!("xray api endpoint must use http://"))?;
+    let host_port = rest.split('/').next().unwrap_or(rest);
+    let host = if host_port.starts_with('[') {
+        host_port
+            .split(']')
+            .next()
+            .unwrap_or_default()
+            .trim_start_matches('[')
+    } else {
+        host_port.split(':').next().unwrap_or_default()
+    };
+    if matches!(host, "127.0.0.1" | "localhost" | "::1") {
+        Ok(())
+    } else {
+        bail!("xray api endpoint must be loopback, got {host:?}");
+    }
+}
+
+fn typed_message<T: ProstMessage>(type_url: &str, message: &T) -> TypedMessage {
+    TypedMessage {
+        r#type: type_url.to_owned(),
+        value: message.encode_to_vec(),
+    }
+}
+
+fn vless_account(uuid: Uuid, encryption: &str) -> Account {
+    Account {
+        id: uuid.to_string(),
+        flow: String::new(),
+        encryption: encryption.to_owned(),
+        ..Account::default()
+    }
+}
+
+fn inbound_user(email: &str, uuid: Uuid) -> User {
+    User {
+        level: 0,
+        email: email.to_owned(),
+        account: Some(typed_message(
+            "xray.proxy.vless.Account",
+            &vless_account(uuid, ""),
+        )),
+    }
+}
+
+fn add_user_request(inbound_tag: &str, email: &str, uuid: Uuid) -> AlterInboundRequest {
+    let operation = AddUserOperation {
+        user: Some(inbound_user(email, uuid)),
+    };
+    AlterInboundRequest {
+        tag: inbound_tag.to_owned(),
+        operation: Some(typed_message(
+            "xray.app.proxyman.command.AddUserOperation",
+            &operation,
+        )),
+    }
+}
+
+fn remove_user_request(inbound_tag: &str, email: &str) -> AlterInboundRequest {
+    let operation = RemoveUserOperation {
+        email: email.to_owned(),
+    };
+    AlterInboundRequest {
+        tag: inbound_tag.to_owned(),
+        operation: Some(typed_message(
+            "xray.app.proxyman.command.RemoveUserOperation",
+            &operation,
+        )),
+    }
+}
+
+fn add_outbound_request(
+    tag: &str,
+    uuid: Uuid,
+    bridge_port: u16,
+    encryption: &str,
+) -> AddOutboundRequest {
+    let vnext = ServerEndpoint {
+        address: Some(IpOrDomain {
+            address: Some(Address::Ip(vec![127, 0, 0, 1])),
+        }),
+        port: u32::from(bridge_port),
+        user: Some(User {
+            level: 0,
+            email: String::new(),
+            account: Some(typed_message(
+                "xray.proxy.vless.Account",
+                &vless_account(uuid, encryption),
+            )),
+        }),
+    };
+    let config = VlessOutboundConfig {
+        vnext: Some(vnext),
+        multiplex: None,
+    };
+    let outbound = OutboundHandlerConfig {
+        tag: tag.to_owned(),
+        sender_settings: None,
+        proxy_settings: Some(typed_message("xray.proxy.vless.outbound.Config", &config)),
+        expire: 0,
+        comment: String::new(),
+    };
+    AddOutboundRequest {
+        outbound: Some(outbound),
+    }
+}
+
+fn add_rule_request(rule_tag: &str, email: &str, outbound_tag: &str) -> AddRuleRequest {
+    let rule = RoutingRule {
+        rule_tag: rule_tag.to_owned(),
+        user_email: vec![email.to_owned()],
+        target_tag: Some(TargetTag::Tag(outbound_tag.to_owned())),
+        ..RoutingRule::default()
+    };
+    AddRuleRequest {
+        config: Some(typed_message("xray.app.router.RoutingRule", &rule)),
+        should_append: true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use prost::Message;
+
+    #[test]
+    fn rejects_non_loopback_endpoints() {
+        assert!(ensure_loopback("http://127.0.0.1:10085").is_ok());
+        assert!(ensure_loopback("http://[::1]:10085").is_ok());
+        assert!(ensure_loopback("http://localhost:10085").is_ok());
+        assert!(ensure_loopback("http://10.0.0.1:10085").is_err());
+        assert!(ensure_loopback("https://127.0.0.1:10085").is_err());
+    }
+
+    #[test]
+    fn add_user_request_encodes_vless_account() {
+        let request = add_user_request("xhttp-in", "user:7", Uuid::nil());
+        assert_eq!(request.tag, "xhttp-in");
+        let operation = request.operation.expect("operation");
+        assert_eq!(
+            operation.r#type,
+            "xray.app.proxyman.command.AddUserOperation"
+        );
+        let decoded = AddUserOperation::decode(operation.value.as_slice()).expect("decode");
+        let user = decoded.user.expect("user");
+        assert_eq!(user.email, "user:7");
+        let account = user.account.expect("account");
+        assert_eq!(account.r#type, "xray.proxy.vless.Account");
+        let account = Account::decode(account.value.as_slice()).expect("decode account");
+        assert_eq!(account.id, Uuid::nil().to_string());
+        assert!(account.encryption.is_empty());
+    }
+
+    #[test]
+    fn add_outbound_request_encodes_loopback_bridge() {
+        let request = add_outbound_request("xhttp-out-7", Uuid::nil(), 22010, "mlkem.test");
+        let outbound = request.outbound.expect("outbound");
+        assert_eq!(outbound.tag, "xhttp-out-7");
+        assert!(outbound.sender_settings.is_none());
+        let proxy = outbound.proxy_settings.expect("proxy settings");
+        assert_eq!(proxy.r#type, "xray.proxy.vless.outbound.Config");
+        let config = VlessOutboundConfig::decode(proxy.value.as_slice()).expect("decode config");
+        let vnext = config.vnext.expect("vnext");
+        assert_eq!(vnext.port, 22010);
+        assert_eq!(
+            vnext.address.expect("address").address,
+            Some(Address::Ip(vec![127, 0, 0, 1]))
+        );
+        let user = vnext.user.expect("user");
+        assert_eq!(user.email, "");
+        let account = user.account.expect("account");
+        let account = Account::decode(account.value.as_slice()).expect("decode account");
+        assert_eq!(account.id, Uuid::nil().to_string());
+        assert_eq!(account.encryption, "mlkem.test");
+    }
+
+    #[test]
+    fn add_rule_request_encodes_user_email() {
+        let request = add_rule_request("xhttp-route-7", "user:7", "xhttp-out-7");
+        assert!(request.should_append);
+        let config = request.config.expect("config");
+        assert_eq!(config.r#type, "xray.app.router.RoutingRule");
+        let rule = RoutingRule::decode(config.value.as_slice()).expect("decode rule");
+        assert_eq!(rule.rule_tag, "xhttp-route-7");
+        assert_eq!(rule.user_email, vec!["user:7".to_owned()]);
+        assert_eq!(
+            rule.target_tag,
+            Some(TargetTag::Tag("xhttp-out-7".to_owned()))
+        );
+    }
 }
