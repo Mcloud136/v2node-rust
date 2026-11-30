@@ -6,10 +6,12 @@ import json
 import re
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 
 SNAPSHOT_RE = re.compile(r"capability metrics.*CapabilityMetricsSnapshot \{(?P<body>.*)\}")
 TIMESTAMP_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z")
+MODE_RE = re.compile(r"\bmode=(\w+)")
 COUNTERS = (
     "requests_total",
     "token_present_total",
@@ -24,7 +26,8 @@ def parse_snapshots(text: str) -> list[dict]:
     for line in text.splitlines():
         match = SNAPSHOT_RE.search(line)
         timestamp = TIMESTAMP_RE.search(line)
-        if match is None or timestamp is None:
+        mode = MODE_RE.search(line)
+        if match is None or timestamp is None or mode is None:
             continue
         values = {
             name: int(value)
@@ -32,7 +35,9 @@ def parse_snapshots(text: str) -> list[dict]:
         }
         if not all(name in values for name in COUNTERS):
             continue
-        snapshots.append({"timestamp": timestamp.group(0), **values})
+        snapshots.append(
+            {"timestamp": timestamp.group(0), "mode": mode.group(1), **values}
+        )
     return snapshots
 
 
@@ -46,7 +51,13 @@ def latest_segment(snapshots: list[dict]) -> list[dict]:
     return snapshots[start:]
 
 
-def build_report(snapshots: list[dict], min_ratio: float, min_samples: int) -> dict:
+def build_report(
+    snapshots: list[dict],
+    min_ratio: float,
+    min_samples: int,
+    min_span_hours: float,
+    required_mode: str | None,
+) -> dict:
     segment = latest_segment(snapshots)
     if len(segment) < 2:
         return {
@@ -60,14 +71,29 @@ def build_report(snapshots: list[dict], min_ratio: float, min_samples: int) -> d
     requests = deltas["requests_total"]
     valid_ratio = deltas["token_valid_total"] / requests if requests else 0.0
     reject_ratio = deltas["rejected_total"] / requests if requests else 0.0
+    first_time = datetime.fromisoformat(first["timestamp"].replace("Z", "+00:00"))
+    last_time = datetime.fromisoformat(last["timestamp"].replace("Z", "+00:00"))
+    span_hours = (last_time - first_time).total_seconds() / 3600.0
+    modes = sorted({sample["mode"] for sample in segment})
+    mode_ok = required_mode is None or modes == [required_mode]
+    ok = (
+        len(segment) >= min_samples
+        and span_hours >= min_span_hours
+        and valid_ratio >= min_ratio
+        and mode_ok
+    )
     return {
-        "ok": len(segment) >= min_samples and valid_ratio >= min_ratio,
-        "reason": "ok" if len(segment) >= min_samples and valid_ratio >= min_ratio else "gate_not_met",
+        "ok": ok,
+        "reason": "ok" if ok else "gate_not_met",
         "first_timestamp": first["timestamp"],
         "last_timestamp": last["timestamp"],
+        "span_hours": span_hours,
         "samples": len(segment),
         "min_samples": min_samples,
+        "min_span_hours": min_span_hours,
         "min_ratio": min_ratio,
+        "required_mode": required_mode,
+        "modes": modes,
         "deltas": deltas,
         "token_valid_ratio": valid_ratio,
         "reject_ratio": reject_ratio,
@@ -81,7 +107,15 @@ def main() -> int:
     parser.add_argument("--since", default="24 hours ago")
     parser.add_argument("--min-ratio", type=float, default=0.95)
     parser.add_argument("--min-samples", type=int, default=24)
+    parser.add_argument("--min-span-hours", type=float, default=0.0)
+    parser.add_argument("--required-mode", choices=("Off", "Optional", "Required"))
     args = parser.parse_args()
+    if not 0.0 <= args.min_ratio <= 1.0:
+        parser.error("--min-ratio must be between 0 and 1")
+    if args.min_samples < 2:
+        parser.error("--min-samples must be at least 2")
+    if args.min_span_hours < 0.0:
+        parser.error("--min-span-hours must be non-negative")
     if args.journal_file and str(args.journal_file) == "-":
         text = sys.stdin.read()
     elif args.journal_file:
@@ -91,7 +125,13 @@ def main() -> int:
             ["journalctl", "-u", args.unit, "--since", args.since, "--no-pager"],
             text=True,
         )
-    report = build_report(parse_snapshots(text), args.min_ratio, args.min_samples)
+    report = build_report(
+        parse_snapshots(text),
+        args.min_ratio,
+        args.min_samples,
+        args.min_span_hours,
+        args.required_mode,
+    )
     print(json.dumps(report, indent=2, sort_keys=True))
     return 0 if report["ok"] else 2
 
