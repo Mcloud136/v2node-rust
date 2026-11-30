@@ -20,6 +20,7 @@ use crate::{
 pub struct XrayRuntime<A: XrayApi> {
     sync: XraySync<A>,
     records: Mutex<HashMap<Uuid, SyncRecord>>,
+    users: Mutex<Vec<UserInfo>>,
     bridge_port: u16,
     encryption: String,
     inbound_tag: String,
@@ -62,6 +63,7 @@ impl<A: XrayApi> XrayRuntime<A> {
         Self {
             sync: XraySync::new(api),
             records: Mutex::new(HashMap::new()),
+            users: Mutex::new(Vec::new()),
             bridge_port,
             encryption,
             inbound_tag,
@@ -69,7 +71,15 @@ impl<A: XrayApi> XrayRuntime<A> {
         }
     }
 
+    /// Replay the last panel user set without waiting for an etag change, so a
+    /// restarted Xray sidecar is rebuilt on the next poll.
+    pub async fn reconcile(&self) -> Result<()> {
+        let users = self.users.lock().await.clone();
+        self.sync_users(&users).await
+    }
+
     pub async fn sync_users(&self, users: &[UserInfo]) -> Result<()> {
+        *self.users.lock().await = users.to_vec();
         let generation = self
             .generation
             .fetch_add(1, Ordering::Relaxed)
@@ -420,6 +430,23 @@ mod tests {
         let calls = api.calls();
         assert!(calls.contains(&"remove-user:user:8".to_owned()));
         assert!(calls.contains(&"remove-user:user:9".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn reconcile_replays_stored_users() {
+        let api = FakeApi::default();
+        let runtime =
+            XrayRuntime::new(api.clone(), 22010, "none".to_owned(), "xhttp-in".to_owned());
+        let alpha = Uuid::from_u128(7);
+        runtime.sync_users(&[user(1, alpha)]).await.unwrap();
+        api.reset_users();
+        runtime.reconcile().await.unwrap();
+        let adds = api
+            .calls()
+            .iter()
+            .filter(|call| *call == "add-user:user:1")
+            .count();
+        assert_eq!(adds, 2);
     }
 
     #[test]

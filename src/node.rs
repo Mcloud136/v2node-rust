@@ -952,23 +952,31 @@ async fn poll_loop(
             Err(error) => warn!(node_id, error = %error, "poll node config failed"),
         }
 
-        match client.get_user_list().await {
+        let user_update = match client.get_user_list().await {
             Ok(Some(users)) => {
                 let removed_traffic = apply_users(&state, &users);
-                if let Some(xray) = &xray
-                    && let Err(error) = xray.sync_users(&users).await
-                {
-                    warn!(node_id, error = %error, "xray user sync failed");
-                }
                 if !removed_traffic.is_empty() {
                     let mut reporter = traffic.lock().await;
                     reporter.add_all(&removed_traffic);
                     reporter.deliver().await;
                 }
                 info!(node_id, users = state.users.len(), "user list updated");
+                Some(users)
             }
-            Ok(None) => {}
-            Err(error) => warn!(node_id, error = %error, "poll user list failed"),
+            Ok(None) => None,
+            Err(error) => {
+                warn!(node_id, error = %error, "poll user list failed");
+                None
+            }
+        };
+        if let Some(xray) = &xray {
+            let result = match &user_update {
+                Some(users) => xray.sync_users(users).await,
+                None => xray.reconcile().await,
+            };
+            if let Err(error) = result {
+                warn!(node_id, error = %error, "xray user sync failed");
+            }
         }
 
         if let Some(alive) = client.get_alive_list().await {
