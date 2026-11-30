@@ -66,6 +66,7 @@ Xray 的 `trustedXForwardedFor` 只检查标记头是否存在，然后读取 `X
 ## 证据
 
 - stream-up 回环 E2E：Xray 26.11.9 fallback + `xver: 2` + Rust Bridge，VLESS Encryption 1-RTT；真实 IP `203.0.113.10` 到达 Rust 并上报；`203.0.113.11` 被设备限制拒绝；同 IP 新连接放行；无标记请求源地址为 `127.0.0.1` 被 Rust 拒绝；删除用户后新连接失败；记账非零；TLS/H2 变体同样通过。
+- fallback 规模：100/1,000/5,000 用户启动 679/136/245ms，Rust RSS 23/24/28MB，Xray RSS 约 33MB，FD 15/13；首尾用户经 stream-up 取回完整响应。
 - Xray 配置 `xray run -test` 通过；`clients: []`、`decryption: none`、`fallbacks`、`sockopt.trustedXForwardedFor`、stream-up + TLS ALPN h2 均正确生成。
 - 单测覆盖 PROXY v2 IPv4 解析、非法签名/命令拒绝、回环源地址拒绝、同 IP 活跃连接放行。
 

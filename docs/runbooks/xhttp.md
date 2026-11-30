@@ -75,7 +75,7 @@ sudo bash script/render-xray-config.sh \
 ```
 
 - `mode` 默认/主路线为 `stream-up`；`packet-up` 仅用于实验、兼容只实现 packet-up 的客户端或 H1 回源应急。
-- `bridge.fallback=true` 启用可信真实 IP 模式：Xray 不做用户认证/同步，fallback + PROXY v2 把真实 IP 和完整 VLESS 流交给 Rust；`xray` 段可省略。默认 `false` 保留每用户 outbound 模式。
+- `bridge.fallback=true` 启用可信真实 IP 模式：Xray 不做用户认证/同步，fallback + PROXY v2 把真实 IP 和完整 VLESS 流交给 Rust；`xray` 段可省略。默认 `false` 保留每用户 outbound 模式。切换该值需重启 v2node-rust（启动时决定是否连接 Xray API）。
 - 面板按客户端能力下发 XHTTP：`mihomo/<version>` ≥ 1.19.23、`clash-verge/v<version>` ≥ 2.5.10（内置 Mihomo 1.19.33）或显式 `X-Mclash-Transport: xhttp`；旧版/未知客户端继续拿 WS，避免收到无法解析的节点。
 - 私有 MClash 通道当前只收 `mode=packet-up` 的 XHTTP；stream-up 节点不下发。
 - `bridge.port` 必须非零且只监听回环。
@@ -187,6 +187,9 @@ bash tests/xhttp_real_ip.sh
 # 规模
 LEVELS="100 1000 5000" bash tests/xhttp_scale.sh
 LEVELS=5000 RESTART=1 bash tests/xhttp_scale.sh
+
+# fallback 规模（无每用户 Xray 对象）
+LEVELS="100 1000 5000" bash tests/xhttp_fallback_scale.sh
 ```
 
 客户端验证至少覆盖：Clash Verge/Mihomo 的 stream-up（含 encryption）成功、错误 encryption 失败、TCP 上下行、撤销后新连接失败、已建立连接被关闭、WS 节点仍可用。MClash 暂不作为门禁；其只实现 packet-up。

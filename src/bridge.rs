@@ -226,6 +226,19 @@ mod tests {
         buffer
     }
 
+    fn proxy_v6(src: [u8; 16], dst: [u8; 16], sport: u16, dport: u16) -> Vec<u8> {
+        let mut buffer = Vec::new();
+        buffer.extend_from_slice(&PROXY_V2_SIGNATURE);
+        buffer.push(0x21);
+        buffer.push(0x21);
+        buffer.extend_from_slice(&36u16.to_be_bytes());
+        buffer.extend_from_slice(&src);
+        buffer.extend_from_slice(&dst);
+        buffer.extend_from_slice(&sport.to_be_bytes());
+        buffer.extend_from_slice(&dport.to_be_bytes());
+        buffer
+    }
+
     #[tokio::test]
     async fn reads_proxy_v2_ipv4_and_preserves_payload() {
         let (mut client, mut server) = duplex(256);
@@ -250,6 +263,25 @@ mod tests {
         bytes[0] = 0;
         client.write_all(&bytes).await.unwrap();
         assert!(read_proxy_v2(&mut server).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn reads_proxy_v2_ipv6() {
+        let (mut client, mut server) = duplex(256);
+        let mut source = [0u8; 16];
+        source[0] = 0x20;
+        source[1] = 0x01;
+        source[2] = 0x0d;
+        source[3] = 0xb8;
+        source[15] = 7;
+        let mut destination = [0u8; 16];
+        destination[15] = 1;
+        client
+            .write_all(&proxy_v6(source, destination, 0, 8443))
+            .await
+            .unwrap();
+        let ip = read_proxy_v2(&mut server).await.unwrap();
+        assert_eq!(ip, "2001:db8::7".parse::<IpAddr>().unwrap());
     }
 
     #[tokio::test]
