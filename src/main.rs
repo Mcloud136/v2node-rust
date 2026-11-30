@@ -11,6 +11,7 @@ mod state;
 mod tls;
 mod vless;
 mod xray_api;
+mod xray_runtime;
 mod xray_sync;
 
 // C0b：协议实现已抽到 `v2node-proto`。此处 re-export 保留 `crate::encryption::*`

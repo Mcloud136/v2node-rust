@@ -28,6 +28,8 @@ use crate::{
     state::{NodeState, UserEntry},
     tls::TlsManager,
     vless::VlessContext,
+    xray_api::XrayGrpcApi,
+    xray_runtime::XrayRuntime,
 };
 
 enum ActiveListener {
@@ -123,6 +125,7 @@ pub struct NodeRuntime {
     state: Arc<NodeState>,
     listener_slot: Arc<Mutex<Option<ListenerSlot>>>,
     traffic: Arc<Mutex<TrafficReporter>>,
+    xray: Option<Arc<XrayRuntime<XrayGrpcApi>>>,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -154,6 +157,13 @@ impl NodeRuntime {
         ensure_acme_certificate(&acme, &node_info, &runtime, &tls).await;
         tls.apply_node(&node_info, &runtime)?;
         let node_info = Arc::new(ArcSwap::from_pointee(node_info));
+        let xray = if node_info.load_full().is_xhttp() {
+            let runtime = Arc::new(XrayRuntime::connect(&node_info.load_full()).await?);
+            runtime.sync_users(&users).await?;
+            Some(runtime)
+        } else {
+            None
+        };
         let vless_context = Arc::new(VlessContext {
             state: state.clone(),
             runtime: runtime.clone(),
@@ -195,6 +205,7 @@ impl NodeRuntime {
             runtime.clone(),
             connection_limit.clone(),
             traffic.clone(),
+            xray.clone(),
             cancel.clone(),
             node_config.node_id,
         );
@@ -216,6 +227,7 @@ impl NodeRuntime {
             state,
             listener_slot,
             traffic,
+            xray,
             tasks,
         })
     }
@@ -433,6 +445,7 @@ impl NodeRuntime {
             runtime,
             connection_limit,
             self.traffic.clone(),
+            self.xray.clone(),
             self.cancel.clone(),
             self.node_id,
         );
@@ -440,6 +453,11 @@ impl NodeRuntime {
     }
 
     pub async fn stop(self) {
+        if let Some(xray) = &self.xray
+            && let Err(error) = xray.disable_all().await
+        {
+            warn!(node_id = self.node_id, error = %error, "disable xray users on shutdown failed");
+        }
         self.cancel.cancel();
         if let Some(slot) = self.listener_slot.lock().await.take() {
             slot.token.cancel();
@@ -894,6 +912,7 @@ async fn poll_loop(
     runtime: Arc<RuntimeConfig>,
     connection_limit: Option<Arc<Semaphore>>,
     traffic: Arc<Mutex<TrafficReporter>>,
+    xray: Option<Arc<XrayRuntime<XrayGrpcApi>>>,
     cancel: CancellationToken,
     node_id: i32,
 ) {
@@ -936,6 +955,11 @@ async fn poll_loop(
         match client.get_user_list().await {
             Ok(Some(users)) => {
                 let removed_traffic = apply_users(&state, &users);
+                if let Some(xray) = &xray
+                    && let Err(error) = xray.sync_users(&users).await
+                {
+                    warn!(node_id, error = %error, "xray user sync failed");
+                }
                 if !removed_traffic.is_empty() {
                     let mut reporter = traffic.lock().await;
                     reporter.add_all(&removed_traffic);
@@ -1221,6 +1245,7 @@ fn spawn_background_tasks(
     runtime: Arc<RuntimeConfig>,
     connection_limit: Option<Arc<Semaphore>>,
     traffic: Arc<Mutex<TrafficReporter>>,
+    xray: Option<Arc<XrayRuntime<XrayGrpcApi>>>,
     cancel: CancellationToken,
     node_id: i32,
 ) -> Vec<JoinHandle<()>> {
@@ -1234,6 +1259,7 @@ fn spawn_background_tasks(
         runtime.clone(),
         connection_limit,
         traffic.clone(),
+        xray,
         cancel.clone(),
         node_id,
     ));

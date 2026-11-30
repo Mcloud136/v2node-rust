@@ -15,6 +15,7 @@ UUID2=22222222-2222-2222-2222-222222222222
 UUID3=33333333-3333-3333-3333-333333333333
 BRIDGE_PORT=22010
 XHTTP_PORT=22011
+API_PORT=22100
 SOCKS_A=22012
 SOCKS_B=22013
 SOCKS_WRONG_UUID=22015
@@ -110,7 +111,8 @@ cat > "$DIR/state.json" <<EOF
     "network_settings": {
       "path": "/xhttp",
       "headers": {"Host": "$HOST"},
-      "bridge": {"port": $BRIDGE_PORT}
+      "bridge": {"port": $BRIDGE_PORT},
+      "xray": {"api_endpoint": "http://127.0.0.1:$API_PORT", "inbound_tag": "xhttp-in"}
     },
     "protocol": "vless",
     "tls": 0,
@@ -133,37 +135,32 @@ EOF
 cat > "$DIR/xray-server.json" <<EOF
 {
   "log": {"loglevel": "debug"},
-  "inbounds": [{
-    "tag": "xhttp-in",
-    "listen": "127.0.0.1",
-    "port": $XHTTP_PORT,
-    "protocol": "vless",
-    "settings": {
-      "clients": [
-        {"id": "$UUID1", "email": "user:1", "flow": ""},
-        {"id": "$UUID2", "email": "user:2", "flow": ""}
-      ],
-      "decryption": "$xray_decryption"
-    },
-    "streamSettings": {"network": "xhttp", "security": "none", "xhttpSettings": {"path": "/xhttp", "mode": "$MODE"}}
-  }],
-  "outbounds": [
+  "api": {"tag": "api", "services": ["HandlerService", "RoutingService"]},
+  "inbounds": [
     {
-      "tag": "rust-out-1",
-      "protocol": "vless",
-      "settings": {"vnext": [{"address": "127.0.0.1", "port": $BRIDGE_PORT, "users": [{"id": "$UUID1", "encryption": "$rust_encryption", "level": 0}]}]},
-      "streamSettings": {"network": "tcp", "security": "none"}
+      "tag": "api",
+      "listen": "127.0.0.1",
+      "port": $API_PORT,
+      "protocol": "tunnel",
+      "settings": {"rewriteAddress": "127.0.0.1"}
     },
     {
-      "tag": "rust-out-2",
+      "tag": "xhttp-in",
+      "listen": "127.0.0.1",
+      "port": $XHTTP_PORT,
       "protocol": "vless",
-      "settings": {"vnext": [{"address": "127.0.0.1", "port": $BRIDGE_PORT, "users": [{"id": "$UUID2", "encryption": "$rust_encryption", "level": 0}]}]},
-      "streamSettings": {"network": "tcp", "security": "none"}
+      "settings": {
+        "clients": [
+          {"id": "99999999-9999-9999-9999-999999999999", "email": "dummy", "flow": ""}
+        ],
+        "decryption": "$xray_decryption"
+      },
+      "streamSettings": {"network": "xhttp", "security": "none", "xhttpSettings": {"path": "/xhttp", "mode": "$MODE"}}
     }
   ],
+  "outbounds": [{"tag": "direct", "protocol": "freedom"}],
   "routing": {"rules": [
-    {"type": "field", "user": ["user:1"], "outboundTag": "rust-out-1"},
-    {"type": "field", "user": ["user:2"], "outboundTag": "rust-out-2"}
+    {"type": "field", "inboundTag": ["api"], "outboundTag": "api"}
   ]}
 }
 EOF
@@ -227,6 +224,18 @@ done
 python3 "$HTTP" "$HTTP_PORT" > "$DIR/http.out" 2>&1 &
 pids+=($!)
 
+"$XRAY" run -c "$DIR/xray-server.json" > "$DIR/xray-server.out" 2>&1 &
+pids+=($!)
+for _ in $(seq 1 60); do
+  if python3 -c "import socket; socket.create_connection(('127.0.0.1', $API_PORT), 0.2).close()" 2>/dev/null \
+     && python3 -c "import socket; socket.create_connection(('127.0.0.1', $XHTTP_PORT), 0.2).close()" 2>/dev/null; then
+    break
+  fi
+  sleep 0.1
+done
+python3 -c "import socket; socket.create_connection(('127.0.0.1', $API_PORT), 0.2).close()" 2>/dev/null || fail "xray api did not start"
+python3 -c "import socket; socket.create_connection(('127.0.0.1', $XHTTP_PORT), 0.2).close()" 2>/dev/null || fail "xray xhttp inbound did not start"
+
 "$NODE" --config "$DIR/config.json" > "$DIR/node.out" 2>&1 &
 pids+=($!)
 for _ in $(seq 1 60); do
@@ -236,8 +245,6 @@ done
 grep -q "VLESS encryption enabled" "$DIR/node.log" || fail "Rust encryption not enabled"
 grep -q "XHTTP bridge listener started" "$DIR/node.log" || fail "Rust bridge listener not started"
 
-"$XRAY" run -c "$DIR/xray-server.json" > "$DIR/xray-server.out" 2>&1 &
-pids+=($!)
 "$XRAY" run -c "$DIR/xray-client-A.json" > "$DIR/xray-client-A.out" 2>&1 &
 pids+=($!)
 "$XRAY" run -c "$DIR/xray-client-B.json" > "$DIR/xray-client-B.out" 2>&1 &

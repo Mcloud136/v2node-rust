@@ -110,12 +110,23 @@ pub struct NetworkSettings {
     /// Loopback VLESS bridge used by the local Xray XHTTP sidecar.
     #[serde(default, deserialize_with = "nullable_object")]
     pub bridge: Option<BridgeSettings>,
+    /// Loopback Xray control-plane endpoint for XHTTP nodes.
+    #[serde(default, deserialize_with = "nullable_object")]
+    pub xray: Option<XraySettings>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct BridgeSettings {
     #[serde(default)]
     pub port: u16,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct XraySettings {
+    #[serde(default, deserialize_with = "nullable_string")]
+    pub api_endpoint: String,
+    #[serde(default, deserialize_with = "nullable_string")]
+    pub inbound_tag: String,
 }
 
 impl NetworkSettings {
@@ -367,6 +378,12 @@ impl NodeInfo {
         self.network_settings
             .as_ref()
             .and_then(|settings| settings.bridge.as_ref())
+    }
+
+    pub fn xray_settings(&self) -> Option<&XraySettings> {
+        self.network_settings
+            .as_ref()
+            .and_then(|settings| settings.xray.as_ref())
     }
 
     /// Return the capability settings, if the panel supplied them.
