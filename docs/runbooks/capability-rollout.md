@@ -44,18 +44,18 @@
 ## 2026-11-30 实际状态
 
 - 面板热补丁与 `node_api_credentials` 迁移已完成；四节点控制面 token 已逐台安装，跨节点拒绝验证通过。
-- McloudClient `0.3.1` 已在 GitHub/Gitee 双渠道发布，签名 manifest 与安装包 SHA-256 已验证。
+- McloudClient `0.3.1` 仅作为参考实现完成双渠道发布与签名/哈希验证；用户已确认生产客户端目标迁移为 MClash，适配工作已转交 MClash 会话。
 - Node 1/3/10/30 均为 `optional`：无令牌与有效令牌均到达 WS Upgrade，错误令牌统一 404。
-- 真实 `client-core 0.3.1` 经 IPC 注入 secret 后已通过 WS Upgrade；测试使用无效 UUID，后续按预期得到 `vless_failed`，证明不是 capability 拒绝。
+- 参考 `client-core 0.3.1` 经 IPC 注入 secret 后已通过 WS Upgrade；测试使用无效 UUID，后续按预期得到 `vless_failed`，证明不是 capability 拒绝。MClash 需完成同等联调。
 - Node 1 隔离端口已运行完整 `required` E2E：有效令牌 + VLESS Encryption + UUID 成功，缺失/畸形/过期/错误 Host/path/Key/重放/early data 均无 101。
 - Node 1 生产 Cloudflare 入口已完成短时 `required` 全链路验收：临时测试 UUID + 有效令牌转发成功，无令牌与错误令牌均 404；验收后已恢复 `optional`，临时用户与回显服务已删除。
-- 当前生产访问日志仍只观察到 `McloudClient/0.2.0`，因此**不得**持续切 `required`。
+- 当前生产访问日志仍只观察到旧 `McloudClient/0.2.0`，MClash 新版本尚未发布；因此**不得**持续切 `required`。
 
 ### required 切换门禁
 
 在 Node 1 切 `required` 前必须同时满足：
 
-1. 连续 24 小时访问日志中 `McloudClient/0.3.1` 占活跃客户端比例 ≥95%，且无 0.3.0 残留；
+1. 连续 24 小时访问日志中目标 MClash 新版本占活跃客户端比例 ≥95%，且无旧版残留；
 2. optional 阶段无 capability 拒绝率异常、无合法连接失败率上升；
 3. 使用有效测试 UUID 完成 required + VLESS Encryption 的生产链路验收；
 4. 完成无令牌、错令牌、过期、重放、跨 Host/path、改 WebSocket Key 负向矩阵；
