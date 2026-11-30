@@ -122,6 +122,7 @@ ingress:
   - 生产若启用 H2 回源：Xray XHTTP inbound 需 TLS + ALPN h2；cloudflared ingress 使用 `https://127.0.0.1:<port>` 且 `http2Origin: true`；必须使用真实证书/受信 CA，不得用 `noTLSVerify`。
   - 不要全局切换：WS 入口保持现有 H1；先按 path/节点独立灰度，并重测 Mihomo/MClash/Shadowrocket、Access/WAF/Cache Bypass、长连接。
 - `protocol: auto/quic/http2` 只是 cloudflared↔Cloudflare 隧道传输，不改变回源 HTTP 版本；H1 回源下切换 transport 不能解决 stream-up 的请求体流式问题。
+- HK/CF 全链路 packet-up vs stream-up 基准（Mihomo、H2 回源、Rust Bridge 记账）见 `docs/benchmark-results/2026-12-01-xhttp-cf-mode-comparison.md`。
 - MClash XHTTP 已实现 packet-up/TLS/h2，但未发布、未跑 Flutter 门禁；XHTTP+ECH 首版失败关闭。
 
 ## 验证
