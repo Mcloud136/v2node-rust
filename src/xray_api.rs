@@ -341,4 +341,43 @@ mod tests {
             Some(TargetTag::Tag("xhttp-out-7".to_owned()))
         );
     }
+
+    #[tokio::test]
+    #[ignore = "requires a live loopback Xray API"]
+    async fn live_xray_api_smoke() {
+        let endpoint = std::env::var("XRAY_API_ENDPOINT")
+            .unwrap_or_else(|_| "http://127.0.0.1:10085".to_owned());
+        let inbound_tag =
+            std::env::var("XRAY_API_INBOUND").unwrap_or_else(|_| "xhttp-in".to_owned());
+        let uuid = Uuid::parse_str(
+            &std::env::var("XRAY_API_UUID")
+                .unwrap_or_else(|_| "11111111-1111-1111-1111-111111111111".to_owned()),
+        )
+        .expect("uuid");
+        let api = XrayGrpcApi::connect(XrayApiConfig {
+            endpoint,
+            inbound_tag,
+            timeout: Duration::from_secs(5),
+        })
+        .await
+        .expect("connect xray api");
+        api.add_outbound("smoke-out", uuid, 22010, "none")
+            .await
+            .expect("add outbound");
+        api.add_routing("smoke-route", "user:smoke", "smoke-out")
+            .await
+            .expect("add routing");
+        api.add_inbound_user("user:smoke", uuid)
+            .await
+            .expect("add user");
+        api.remove_inbound_user("user:smoke")
+            .await
+            .expect("remove user");
+        api.remove_routing("smoke-route")
+            .await
+            .expect("remove routing");
+        api.remove_outbound("smoke-out")
+            .await
+            .expect("remove outbound");
+    }
 }
