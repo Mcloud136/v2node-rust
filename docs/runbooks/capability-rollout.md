@@ -51,12 +51,13 @@
 - Node 1 隔离端口已运行完整 `required` E2E：有效令牌 + VLESS Encryption + UUID 成功，缺失/畸形/过期/错误 Host/path/Key/重放/early data 均无 101。
 - Node 1 生产 Cloudflare 入口已完成短时 `required` 全链路验收：临时测试 UUID + 有效令牌转发成功，无令牌与错误令牌均 404；验收后已恢复 `optional`，临时用户与回显服务已删除。
 - 当前生产访问日志仍只观察到旧 `McloudClient/0.2.0`，MClash 新版本尚未发布；因此**不得**持续切 `required`。
+- 2026-11-30 四台节点已部署能力观测制品 `f158758ca750ef1a58efe2dc2462d71c2bebcec3bb55ad1318fe52136d25601c`，并将 `Log.Level` 设为 `info`；每 60 秒输出 `token_present_total/token_valid_total/requests_total` 固定标签快照。当前四台快照均为 `Optional`、令牌覆盖 0、拒绝 0。备份目录：Node 1 `20261130-174243`、Node 3 `20261130-174715`、Node 10 `20261130-174937`、Node 30 `20261130-175139`（均位于 `/var/backups/v2node-rust/`）。
 
 ### required 切换门禁
 
 在 Node 1 切 `required` 前必须同时满足：
 
-1. 连续 24 小时访问日志中目标 MClash 新版本占活跃客户端比例 ≥95%，且无旧版残留；
+1. 连续 24 小时访问日志中目标 MClash 新版本占活跃客户端比例 ≥95%，且无旧版残留；同时 `optional` 周期快照中的 `token_valid_total / requests_total` ≥95%，作为实际握手覆盖率的独立门禁；
 2. optional 阶段无 capability 拒绝率异常、无合法连接失败率上升；
 3. 使用有效测试 UUID 完成 required + VLESS Encryption 的生产链路验收；
 4. 完成无令牌、错令牌、过期、重放、跨 Host/path、改 WebSocket Key 负向矩阵；

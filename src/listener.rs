@@ -147,9 +147,21 @@ impl NodeListener {
         let state = Arc::new(ArcSwap::from_pointee(ListenerState { config, context }));
         let accept_state = state.clone();
         let join = tokio::spawn(async move {
+            let mut metrics_interval = tokio::time::interval(Duration::from_secs(60));
+            metrics_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            metrics_interval.tick().await;
             loop {
                 tokio::select! {
                     () = cancel.cancelled() => break,
+                    _ = metrics_interval.tick() => {
+                        let current = accept_state.load();
+                        info!(
+                            addr = %local_addr,
+                            mode = ?current.config.capability.mode(),
+                            metrics = ?current.config.capability.metrics_snapshot(),
+                            "capability metrics"
+                        );
+                    }
                     accepted = listener.accept() => {
                         match accepted {
                             Ok((stream, peer)) => {

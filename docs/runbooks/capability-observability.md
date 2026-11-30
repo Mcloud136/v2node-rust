@@ -2,11 +2,13 @@
 
 ## 服务端指标
 
-当前版本不新增 Prometheus exporter（属于本期非目标）。`CapabilityValidator` 维护进程内固定标签计数器，`NodeListener::capability_metrics_snapshot()` 可取快照，监听器停止时也会把快照写入日志。
+当前版本不新增 Prometheus exporter（属于本期非目标）。`CapabilityValidator` 维护进程内固定标签计数器，`NodeListener::capability_metrics_snapshot()` 可取快照；监听器每 60 秒写入一次 `capability metrics` 日志，停止时也会写入最终快照。
 
 快照字段与指标映射：
 
 - `requests_total` → `capability_requests_total`
+- `token_present_total` → `capability_token_present_total`
+- `token_valid_total` → `capability_token_valid_total`
 - `accepted_total` → `ws_upgrade_total{result="accepted"}`
 - `rejected_total` → `ws_upgrade_total{result="rejected"}`
 - `rejections[reason]` → `capability_reject_total{reason}`
@@ -37,6 +39,8 @@
 - 原始请求头。
 
 ## 日志
+
+生产节点必须将现有 `Log.Level` 设为 `info`；`warn` 会过滤周期快照。切换前备份 `/etc/v2node-rust/config.json`，重启后确认 journald 出现 `capability metrics`。该设置只增加固定标签快照，不记录请求头、Host、path、UUID、token、nonce 或 secret。
 
 允许记录：
 

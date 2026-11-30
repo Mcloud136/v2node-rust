@@ -269,6 +269,8 @@ const REJECT_REASONS: [CapabilityRejectReason; 11] = [
 #[derive(Debug, Default)]
 pub struct CapabilityMetrics {
     requests_total: AtomicU64,
+    token_present_total: AtomicU64,
+    token_valid_total: AtomicU64,
     accepted_total: AtomicU64,
     rejected_total: AtomicU64,
     rejections: [AtomicU64; REJECT_REASONS.len()],
@@ -278,8 +280,16 @@ pub struct CapabilityMetrics {
 }
 
 impl CapabilityMetrics {
-    fn record(&self, result: Result<(), CapabilityRejectReason>, elapsed: Duration) {
+    fn record(
+        &self,
+        token_present: bool,
+        result: Result<(), CapabilityRejectReason>,
+        elapsed: Duration,
+    ) {
         self.requests_total.fetch_add(1, Ordering::Relaxed);
+        if token_present {
+            self.token_present_total.fetch_add(1, Ordering::Relaxed);
+        }
         self.validation_duration_nanos_total.fetch_add(
             elapsed.as_nanos().min(u128::from(u64::MAX)) as u64,
             Ordering::Relaxed,
@@ -287,6 +297,9 @@ impl CapabilityMetrics {
         match result {
             Ok(()) => {
                 self.accepted_total.fetch_add(1, Ordering::Relaxed);
+                if token_present {
+                    self.token_valid_total.fetch_add(1, Ordering::Relaxed);
+                }
             }
             Err(reason) => {
                 self.rejected_total.fetch_add(1, Ordering::Relaxed);
@@ -311,6 +324,8 @@ impl CapabilityMetrics {
     pub fn snapshot(&self) -> CapabilityMetricsSnapshot {
         CapabilityMetricsSnapshot {
             requests_total: self.requests_total.load(Ordering::Relaxed),
+            token_present_total: self.token_present_total.load(Ordering::Relaxed),
+            token_valid_total: self.token_valid_total.load(Ordering::Relaxed),
             accepted_total: self.accepted_total.load(Ordering::Relaxed),
             rejected_total: self.rejected_total.load(Ordering::Relaxed),
             rejections: REJECT_REASONS
@@ -337,6 +352,10 @@ impl CapabilityMetrics {
 pub struct CapabilityMetricsSnapshot {
     /// Validations attempted while capability enforcement was enabled.
     pub requests_total: u64,
+    /// Requests that supplied at least one capability token header.
+    pub token_present_total: u64,
+    /// Requests whose supplied capability token passed validation.
+    pub token_valid_total: u64,
     /// Validations that allowed the WebSocket upgrade to proceed.
     pub accepted_total: u64,
     /// Validations that rejected the WebSocket upgrade.
@@ -516,8 +535,10 @@ impl CapabilityValidator {
             return Ok(());
         }
         let started = Instant::now();
+        let token_present = !values.is_empty();
         let result = self.validate_inner(values, request, now, max_token_bytes);
-        self.metrics.record(result, started.elapsed());
+        self.metrics
+            .record(token_present, result, started.elapsed());
         let nonce = self.nonce.lock();
         self.metrics
             .set_nonce_usage(nonce.entries.len(), nonce.capacity);
@@ -1231,6 +1252,8 @@ mod tests {
         );
         let snapshot = validator.metrics_snapshot();
         assert_eq!(snapshot.requests_total, 3);
+        assert_eq!(snapshot.token_present_total, 2);
+        assert_eq!(snapshot.token_valid_total, 1);
         assert_eq!(snapshot.accepted_total, 1);
         assert_eq!(snapshot.rejected_total, 2);
         assert_eq!(snapshot.rejections["missing"], 1);
@@ -1243,6 +1266,32 @@ mod tests {
                 .unwrap();
         inherited.inherit_state(&validator);
         assert_eq!(inherited.metrics_snapshot(), snapshot);
+    }
+
+    #[test]
+    fn optional_metrics_distinguish_legacy_and_valid_token_requests() {
+        let validator =
+            CapabilityValidator::from_settings(Some(&settings(CapabilityMode::Optional)), 10)
+                .unwrap();
+        assert_eq!(
+            validator.validate(&[], &request(), 1_796_000_000, 8192),
+            Ok(())
+        );
+        assert_eq!(
+            validator.validate(&[TOKEN.as_bytes()], &request(), 1_796_000_000, 8192),
+            Ok(())
+        );
+        assert_eq!(
+            validator.validate(&[b"invalid".as_slice()], &request(), 1_796_000_000, 8192),
+            Err(CapabilityRejectReason::Malformed)
+        );
+        let snapshot = validator.metrics_snapshot();
+        assert_eq!(snapshot.requests_total, 3);
+        assert_eq!(snapshot.token_present_total, 2);
+        assert_eq!(snapshot.token_valid_total, 1);
+        assert_eq!(snapshot.accepted_total, 2);
+        assert_eq!(snapshot.rejected_total, 1);
+        assert_eq!(snapshot.rejections["malformed"], 1);
     }
 
     #[test]
