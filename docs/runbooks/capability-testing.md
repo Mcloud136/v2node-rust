@@ -58,7 +58,7 @@ python3 tests/capability_token_reference.py
 
 ## 7 天 WS 基线
 
-MClash 导出 JSON 可使用单个 `ConnectionMetricsSnapshot`、`{"records": [...]}` 或记录数组。每条记录至少包含 UTC `timestamp`、`client_version`、`connect_result`，并按可得性包含 `access_network=wifi/cellular/ethernet/unknown`、`radio=4g/5g/unknown`、`carrier=mobile/unicom/telecom/unknown`、`address_family=ipv4/ipv6`、六阶段耗时、`ech_status` 与 `alpn`。
+MClash 导出 JSON 可使用单个 `ConnectionMetricsSnapshot`、`{"records": [...]}` 或记录数组。每条记录至少包含 UTC 时间（MClash 使用 `timestamp_ms` 毫秒；也接受秒级 `timestamp` 或 ISO `recorded_at`）、`client_version`、`connect_result`，并按可得性包含 `access_network=wifi/cellular/ethernet/unknown`、`radio=4g/5g/unknown`、`carrier=mobile/unicom/telecom/unknown`、`address_family=ipv4/ipv6`、六阶段耗时、`ech_status` 与 `alpn`。
 
 ```bash
 python3 script/ws_baseline_report.py mclash-ws-baseline.json

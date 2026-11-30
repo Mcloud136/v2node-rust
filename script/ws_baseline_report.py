@@ -75,7 +75,7 @@ def extract_records(document: object) -> list[dict]:
 def percentile(sorted_values: list[float], quantile: float) -> float:
     if not sorted_values:
         return 0.0
-    index = round((len(sorted_values) - 1) * quantile)
+    index = math.floor((len(sorted_values) - 1) * quantile + 0.5)
     return sorted_values[min(index, len(sorted_values) - 1)]
 
 
@@ -140,10 +140,19 @@ def summarize(records: list[dict]) -> dict:
 
 
 def parse_timestamp(record: dict) -> str | None:
+    if "timestamp_ms" in record:
+        value = record["timestamp_ms"]
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            raise ValueError("timestamp_ms must be a Unix epoch milliseconds number")
+        return (
+            datetime.fromtimestamp(value / 1000.0, tz=timezone.utc)
+            .isoformat()
+            .replace("+00:00", "Z")
+        )
     value = record.get("timestamp", record.get("recorded_at"))
     if value is None:
         return None
-    if isinstance(value, (int, float)):
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
         return datetime.fromtimestamp(value, tz=timezone.utc).isoformat().replace("+00:00", "Z")
     if isinstance(value, str):
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
