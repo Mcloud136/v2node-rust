@@ -52,7 +52,7 @@
 - TCP-first；UDP/XUDP、H3、`stream-one`、XMUX 高级调优、真实 IP 断言不进入首版默认范围。
 - UDP 未验证前 XHTTP 节点视为 TCP-only；依赖 UDP 的用户继续 WS。
 - Cloudflare 生产目标是客户端 H2 + stream-up，且回源必须为 TLS/H2；packet-up 仅保留为实验/兼容模式。
-- stream-up 的硬前提：Xray XHTTP inbound 启用 TLS + ALPN h2（真实证书/受信 CA），cloudflared ingress 使用 `https://127.0.0.1:<port>` 并设置 `originRequest.http2Origin: true`。H1 明文回源下 stream-up 会 30s 无数据超时，切换隧道 transport（QUIC/HTTP2）无效。
+- stream-up 的硬前提：Xray XHTTP inbound 启用 TLS + ALPN h2（真实证书/受信 CA），cloudflared ingress 使用 `https://127.0.0.1:<port>` 并设置 `originRequest.http2Origin: true` 与 `originRequest.originServerName: <证书域名>`。H1 明文回源下 stream-up 会 30s 无数据超时，切换隧道 transport（QUIC/HTTP2）无效。
 - 设备数语义未恢复：Bridge 侧源 IP 为 `127.0.0.1`，不得把它伪装成真实设备 IP；首版 Bridge **不执行 IP 设备数限制且不上报在线 IP**，速度限制仍生效。若业务必须保留“按 IP 设备数”，真实 IP/身份断言是独立 P0，未完成则 XHTTP 生产灰度为 No-Go；若接受新语义，需改为并发会话数并同步修改面板描述与验收。
 
 ### 6. 部署

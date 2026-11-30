@@ -116,10 +116,12 @@ ingress:
     service: https://127.0.0.1:<xhttp_port>
     originRequest:
       http2Origin: true
+      originServerName: hk2.wxmuma.cc.cd
   - service: http_status:404
 ```
 
-- Xray 侧 TLS 证书必须被 cloudflared 信任（公共 CA，或安装 Cloudflare Origin CA 根）；不得用 `noTLSVerify` 上生产。
+- Xray 侧 TLS 证书必须覆盖 `originServerName` 且被 cloudflared 信任（公共 CA，或安装 Cloudflare Origin CA 根）；不得用 `noTLSVerify` 上生产。
+- 回源地址是 `127.0.0.1` 时，`originServerName` 决定 SNI/证书校验；缺失会 TLS 校验失败。
 - 不要在 XHTTP 切流时改动 WS ingress；回滚只需撤掉 XHTTP 规则。
 - **Quick Tunnel 不能用于验收**：其 Worker 会缓冲流式响应（最小 SSE 8s 0 字节），XHTTP packet-up/stream-up 客户端会超时。必须使用独立测试域名 + 命名 Tunnel。
 - Access/WAF/Cache Bypass 需在命名 Tunnel 上单独验证；不得为 stream-up 打开 gRPC 后仍宣称 Access 有效。
@@ -171,7 +173,7 @@ LEVELS=5000 RESTART=1 bash tests/xhttp_scale.sh
 | Xray 重启后全部用户失效 | 查 Rust 日志 `xray inbound user set differs; rebuilding`；计数检测应在 2s 内触发 |
 | 用户撤销后旧连接不断 | 确认面板 etag 已更新、Rust 收到用户列表删除；实测活动会话约 2.7s 关闭 |
 | 客户端经 CF 超时 | 先确认是命名 Tunnel；Quick Tunnel 会缓冲 SSE/XHTTP 流式响应，不是协议问题 |
-| stream-up 经 CF 30s 无数据 | 回源是否仍为 H1；检查 Xray `security: tls` + `alpn: ["h2"]`、ingress `https://` + `http2Origin: true`、证书是否被 cloudflared 信任；切换隧道 transport 无效 |
+| stream-up 经 CF 30s 无数据 | 回源是否仍为 H1；检查 Xray `security: tls` + `alpn: ["h2"]`、ingress `https://` + `http2Origin: true` + `originServerName`、证书是否覆盖该域名且被 cloudflared 信任；切换隧道 transport 无效 |
 | 加密用户被拒 | 检查 inbound `decryption` 与客户端 `encryption` 是否同一入口、同一参数；不得改 `none` 绕过 |
 
 ## 回滚
