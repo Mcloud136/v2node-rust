@@ -1,4 +1,6 @@
 mod acme;
+/// Shared capability-token protocol implementation.
+pub use v2node_rust::capability;
 mod config;
 mod listener;
 mod logging;

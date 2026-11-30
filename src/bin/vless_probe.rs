@@ -4,12 +4,14 @@ use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use clap::Parser;
 use futures::{SinkExt, StreamExt};
+use rand::random;
 use rustls::{
     ClientConfig, DigitallySignedStruct, SignatureScheme,
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
     pki_types::{CertificateDer, ServerName, UnixTime},
 };
-use std::{net::Ipv4Addr, sync::Arc, time::Duration};
+use serde::Deserialize;
+use std::{net::Ipv4Addr, path::PathBuf, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream},
     net::{TcpListener, UdpSocket},
@@ -49,6 +51,32 @@ struct Args {
     xff: Option<String>,
     #[arg(long)]
     encryption: Option<String>,
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "JSON file containing capability node_id, kid, secret, and optional header"
+    )]
+    capability_token_file: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+struct ProbeCapability {
+    node_id: u32,
+    kid: String,
+    secret: String,
+    #[serde(default = "default_capability_header")]
+    header: String,
+}
+
+fn default_capability_header() -> String {
+    "X-Wxmuma-Capability".to_owned()
+}
+
+async fn load_probe_capability(path: &std::path::Path) -> anyhow::Result<ProbeCapability> {
+    let contents = tokio::fs::read_to_string(path)
+        .await
+        .with_context(|| format!("read capability token file {}", path.display()))?;
+    serde_json::from_str(&contents).context("decode capability token file")
 }
 
 #[tokio::main]
@@ -97,6 +125,42 @@ async fn main() -> Result<()> {
         request
             .headers_mut()
             .insert("Sec-WebSocket-Protocol", HeaderValue::from_str(&encoded)?);
+    }
+    if let Some(path) = &args.capability_token_file {
+        if args.early {
+            bail!("--early cannot be combined with --capability-token-file");
+        }
+        let capability = load_probe_capability(path).await?;
+        let secret = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(&capability.secret)
+            .context("decode capability secret")?;
+        let websocket_key = request
+            .headers()
+            .get("sec-websocket-key")
+            .and_then(|value| value.to_str().ok())
+            .ok_or_else(|| anyhow::anyhow!("request has no Sec-WebSocket-Key"))?;
+        let target = request
+            .uri()
+            .path_and_query()
+            .map(|value| value.as_str())
+            .unwrap_or_else(|| request.uri().path());
+        let now = v2node_rust::capability::unix_time_now();
+        let token = v2node_rust::capability::mint_capability_token(
+            &secret,
+            &capability.kid,
+            capability.node_id,
+            &args.host,
+            target,
+            websocket_key,
+            now,
+            now + 300,
+            random(),
+        )?;
+        let header = http::HeaderName::from_bytes(capability.header.as_bytes())
+            .context("invalid capability header name")?;
+        request
+            .headers_mut()
+            .insert(header, HeaderValue::from_str(&token)?);
     }
     let (ws, _) = if args.insecure && args.url.starts_with("wss://") {
         let config = ClientConfig::builder()

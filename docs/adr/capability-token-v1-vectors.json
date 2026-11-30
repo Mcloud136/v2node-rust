@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "description": "Cross-language fixed vector for wxmuma capability token v1",
+  "secret_base64url": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "request": {
+    "kid": "k2026-01",
+    "node_id": 10,
+    "method": "GET",
+    "scheme": "wss",
+    "normalized_host": "hk2.example.com",
+    "raw_request_target": "/cdn-api?x=1",
+    "sec_websocket_key_base64": "AAECAwQFBgcICQoLDA0ODw==",
+    "iat": 1796000000,
+    "exp": 1796000300,
+    "nonce_hex": "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
+  },
+  "payload_base64url": "AQhrMjAyNi0wMQAAAAoDR0VUA3dzcwAPaGsyLmV4YW1wbGUuY29tAAwvY2RuLWFwaT94PTEQAAECAwQFBgcICQoLDA0ODwAAAABrDMkAAAAAAGsMyiwQ8PHy8_T19vf4-fr7_P3-_w",
+  "mac_base64url": "W0UBcECv5kBsONuFMxaNjBGcensSx1ydRsFUCrba578",
+  "token": "v1.AQhrMjAyNi0wMQAAAAoDR0VUA3dzcwAPaGsyLmV4YW1wbGUuY29tAAwvY2RuLWFwaT94PTEQAAECAwQFBgcICQoLDA0ODwAAAABrDMkAAAAAAGsMyiwQ8PHy8_T19vf4-fr7_P3-_w.W0UBcECv5kBsONuFMxaNjBGcensSx1ydRsFUCrba578"
+}

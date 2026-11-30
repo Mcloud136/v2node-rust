@@ -10,7 +10,10 @@ use std::{
 };
 use tracing::warn;
 
-use crate::config::{NodeConfig, RuntimeConfig};
+use crate::{
+    capability::{CapabilityMode, CapabilitySettings},
+    config::{NodeConfig, RuntimeConfig},
+};
 
 fn nullable_string<'de, D>(deserializer: D) -> Result<String, D::Error>
 where
@@ -101,6 +104,9 @@ pub struct NetworkSettings {
     pub headers: HashMap<String, String>,
     #[serde(default, rename = "acceptProxyProtocol")]
     pub accept_proxy_protocol: Option<bool>,
+    /// Optional WebSocket capability-token policy; absence preserves legacy behavior.
+    #[serde(default, deserialize_with = "nullable_object")]
+    pub capability: Option<CapabilitySettings>,
 }
 
 impl NetworkSettings {
@@ -283,6 +289,9 @@ pub struct Route {
 #[allow(dead_code)]
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct NodeInfo {
+    /// Panel node identifier used to bind capability tokens.
+    #[serde(default)]
+    pub id: i32,
     #[serde(default)]
     pub listen_ip: String,
     #[serde(default)]
@@ -339,6 +348,13 @@ impl NodeInfo {
         self.network_settings
             .as_ref()
             .and_then(NetworkSettings::host)
+    }
+
+    /// Return the capability settings, if the panel supplied them.
+    pub fn capability_settings(&self) -> Option<&CapabilitySettings> {
+        self.network_settings
+            .as_ref()
+            .and_then(|settings| settings.capability.as_ref())
     }
 
     pub fn base(&self) -> BaseConfig {
@@ -410,6 +426,12 @@ impl NodeInfo {
         }
         if settings.accept_proxy_protocol.unwrap_or(false) {
             bail!("PROXY protocol is not supported in M1");
+        }
+        if let Some(capability) = &settings.capability {
+            capability.validate()?;
+            if capability.mode != CapabilityMode::Off && self.id <= 0 {
+                bail!("capability validation requires a positive node id");
+            }
         }
         if self.tls == 1 {
             let tls = self
@@ -561,7 +583,17 @@ impl PanelClient {
                     }
                 }
                 Err(error) => {
-                    last_error = Some(anyhow::Error::new(error));
+                    let reason = if error.is_timeout() {
+                        "timeout"
+                    } else if error.is_connect() {
+                        "connect"
+                    } else if error.is_dns() {
+                        "dns"
+                    } else {
+                        "request"
+                    };
+                    // reqwest errors include the full URL, which carries the panel token.
+                    last_error = Some(anyhow!("panel request failed ({reason})"));
                     if attempt >= self.retry_count {
                         break;
                     }
@@ -603,7 +635,11 @@ impl PanelClient {
             *self.node_etag.lock() = new_etag;
             return Ok(None);
         }
-        let info: NodeInfo = serde_json::from_slice(&body).context("decode node config body")?;
+        let mut info: NodeInfo =
+            serde_json::from_slice(&body).context("decode node config body")?;
+        // The authenticated node configuration is authoritative for the node id;
+        // older panel payloads may omit it.
+        info.id = self.node_id;
         info.validate_for_m1()?;
         *self.node_body_hash.lock() = hash;
         *self.node_etag.lock() = new_etag;
@@ -831,7 +867,46 @@ mod tests {
         assert_eq!(info.base().pull_seconds(1), 60);
         assert_eq!(info.trusted_x_forwarded_for, vec!["X-Forwarded-For"]);
         assert_eq!(info.cert_mode(), "none");
+        assert!(info.capability_settings().is_none());
         info.validate_for_m1().unwrap();
+    }
+
+    #[test]
+    fn capability_settings_parse_validate_and_redact() {
+        let secret = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+        let mut value = production_like_node();
+        value["id"] = serde_json::json!(10);
+        value["network_settings"]["capability"] = serde_json::json!({
+            "mode": "required",
+            "header": "X-Wxmuma-Capability",
+            "max_ttl_sec": 300,
+            "clock_skew_sec": 120,
+            "current": {"kid": "k2026-01", "secret": secret},
+            "previous": null
+        });
+        let info: NodeInfo = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(
+            info.capability_settings().map(|settings| settings.mode),
+            Some(CapabilityMode::Required)
+        );
+        assert!(!format!("{info:?}").contains(secret));
+        info.validate_for_m1().unwrap();
+
+        for (field, invalid) in [
+            ("header", serde_json::json!("bad header")),
+            ("max_ttl_sec", serde_json::json!(0)),
+            ("clock_skew_sec", serde_json::json!(86401)),
+            ("current", serde_json::json!({"kid": "", "secret": secret})),
+            ("current", serde_json::json!({"kid": "k", "secret": "AA"})),
+        ] {
+            let mut invalid_value = value.clone();
+            invalid_value["network_settings"]["capability"][field] = invalid;
+            let invalid_info: NodeInfo = serde_json::from_value(invalid_value).unwrap();
+            assert!(
+                invalid_info.validate_for_m1().is_err(),
+                "accepted invalid {field}"
+            );
+        }
     }
 
     #[test]
@@ -933,6 +1008,24 @@ mod tests {
             .unwrap_err();
         assert!(error.definitely_not_sent, "{error}");
         assert!(!error.permanent, "{error}");
+    }
+
+    #[tokio::test]
+    async fn panel_request_error_does_not_expose_token() {
+        let node = NodeConfig {
+            api_host: "http://127.0.0.1:1".to_owned(),
+            node_id: 1,
+            api_key: "super-secret-panel-token".to_owned(),
+            timeout: 2,
+            retry_count: Some(0),
+        };
+        let client = PanelClient::new(&node, &RuntimeConfig::default()).unwrap();
+        let error = client.get_node_config().await.unwrap_err();
+        let message = format!("{error:#}");
+
+        assert!(!message.contains("super-secret-panel-token"), "{message}");
+        assert!(!message.contains("127.0.0.1:1"), "{message}");
+        assert!(message.contains("panel request failed"), "{message}");
     }
 
     #[test]

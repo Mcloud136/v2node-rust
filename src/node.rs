@@ -258,6 +258,9 @@ impl NodeRuntime {
         }
         existing.token.cancel();
         existing.listener.wait().await;
+        let mut rebound_config = (*config).clone();
+        rebound_config.inherit_capability_state(&existing.config);
+        let config = Arc::new(rebound_config);
         let token = self.cancel.child_token();
         match NodeListener::start(config.clone(), context.clone(), token.clone()).await {
             Ok(listener) => {
@@ -941,6 +944,9 @@ async fn apply_listener_update(
         }
         existing.token.cancel();
         existing.listener.wait().await;
+        let mut rebound_config = (*config).clone();
+        rebound_config.inherit_capability_state(&existing.config);
+        let config = Arc::new(rebound_config);
         let listener_token = cancel.child_token();
         match NodeListener::start(config.clone(), context.clone(), listener_token.clone()).await {
             Ok(listener) => {

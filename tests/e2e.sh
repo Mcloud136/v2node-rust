@@ -10,7 +10,7 @@ MOCK=$SCRIPT_DIR/mock_panel.py
 UUID1=11111111-1111-1111-1111-111111111111
 UUID2=22222222-2222-2222-2222-222222222222
 PORT=20001
-PANEL=18080
+PANEL=${PANEL:-18080}
 HOST=hk2.wxmuma.cc.cd
 
 fail() {
@@ -127,6 +127,12 @@ PY
 cp "$DIR/state1.json" "$DIR/state.json"
 python3 "$MOCK" --state "$DIR/state.json" --port "$PANEL" --dir "$DIR" > "$DIR/mock.out" 2>&1 &
 MOCK_PID=$!
+for _ in $(seq 1 50); do
+  if curl -s --max-time 1 "http://127.0.0.1:$PANEL/api/v2/server/config" >/dev/null 2>&1; then
+    break
+  fi
+  sleep 0.1
+done
 "$NODE" --config "$DIR/config.json" > "$DIR/node.out" 2>&1 &
 NODE_PID=$!
 cleanup() {

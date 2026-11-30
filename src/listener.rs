@@ -31,6 +31,10 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 use crate::{
+    capability::{
+        CapabilityMetricsSnapshot, CapabilityMode, CapabilityRequest, CapabilityValidator,
+        unix_time_now,
+    },
     config::RuntimeConfig,
     panel::NodeInfo,
     tls::TlsManager,
@@ -54,6 +58,8 @@ pub struct ListenerConfig {
     pub heartbeat_interval: Duration,
     pub relay_buffer_size: usize,
     pub tls: Option<tokio_rustls::TlsAcceptor>,
+    /// Capability-token policy and replay-protection state.
+    pub capability: CapabilityValidator,
 }
 
 impl ListenerConfig {
@@ -71,6 +77,8 @@ impl ListenerConfig {
             .ws_path()
             .ok_or_else(|| anyhow!("network_settings.path is empty"))?
             .to_owned();
+        let node_id = u32::try_from(node.id).unwrap_or_default();
+        let capability = CapabilityValidator::from_settings(node.capability_settings(), node_id)?;
         Ok(Self {
             bind: SocketAddr::new(ip, node.server_port),
             path,
@@ -87,7 +95,12 @@ impl ListenerConfig {
             heartbeat_interval: Duration::from_secs(runtime.ws_heartbeat_secs),
             relay_buffer_size: runtime.relay_buffer_size,
             tls: tls.acceptor(),
+            capability,
         })
+    }
+
+    pub(crate) fn inherit_capability_state(&mut self, previous: &Self) {
+        self.capability.inherit_state(&previous.capability);
     }
 }
 
@@ -177,7 +190,8 @@ impl NodeListener {
                     }
                 }
             }
-            info!(addr = %local_addr, "listener stopped");
+            let metrics = accept_state.load().config.capability.metrics_snapshot();
+            info!(addr = %local_addr, ?metrics, "listener stopped");
         });
         Ok(Self {
             local_addr,
@@ -187,8 +201,20 @@ impl NodeListener {
     }
 
     pub fn update(&self, config: Arc<ListenerConfig>, context: Arc<VlessContext>) {
-        self.state
-            .store(Arc::new(ListenerState { config, context }));
+        let current = self.state.load_full();
+        let mut config = (*config).clone();
+        config.inherit_capability_state(&current.config);
+        self.state.store(Arc::new(ListenerState {
+            config: Arc::new(config),
+            context,
+        }));
+        debug!(metrics = ?self.capability_metrics_snapshot(), "listener config updated");
+    }
+
+    /// Return the current capability counters without exposing request data or secrets.
+    #[must_use]
+    pub fn capability_metrics_snapshot(&self) -> CapabilityMetricsSnapshot {
+        self.state.load().config.capability.metrics_snapshot()
     }
 
     pub async fn wait(self) {
@@ -341,6 +367,61 @@ where
             if !is_valid_http_host(request_host, expected_host) {
                 return Err(error_response(StatusCode::NOT_FOUND, "not found"));
             }
+        }
+        if config_callback.capability.mode() == CapabilityMode::Required
+            && request.headers().contains_key("sec-websocket-protocol")
+        {
+            return Err(error_response(StatusCode::NOT_FOUND, "not found"));
+        }
+        if config_callback.capability.mode() != CapabilityMode::Off
+            && (request.headers().get_all("host").iter().count() != 1
+                || request
+                    .headers()
+                    .get_all("sec-websocket-key")
+                    .iter()
+                    .count()
+                    != 1)
+        {
+            return Err(error_response(StatusCode::NOT_FOUND, "not found"));
+        }
+        let capability_values: Vec<&[u8]> = request
+            .headers()
+            .get_all(config_callback.capability.header_name())
+            .iter()
+            .map(|value| value.as_bytes())
+            .collect();
+        let capability_request = CapabilityRequest {
+            host: request
+                .headers()
+                .get("host")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or(""),
+            raw_request_target: if request.uri().scheme().is_none()
+                && request.uri().authority().is_none()
+            {
+                request
+                    .uri()
+                    .path_and_query()
+                    .map(|value| value.as_str())
+                    .unwrap_or_else(|| request.uri().path())
+            } else {
+                ""
+            },
+            sec_websocket_key: request
+                .headers()
+                .get("sec-websocket-key")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or(""),
+            has_early_data: request.headers().contains_key("sec-websocket-protocol"),
+        };
+        if let Err(reason) = config_callback.capability.validate(
+            &capability_values,
+            &capability_request,
+            unix_time_now(),
+            config_callback.max_header_bytes,
+        ) {
+            debug!(reason = reason.as_str(), "capability token rejected");
+            return Err(error_response(StatusCode::NOT_FOUND, "not found"));
         }
         let early_header = request
             .headers()
@@ -573,6 +654,9 @@ fn decode_early_data(raw: &str, max: usize) -> Result<Option<Vec<u8>>> {
 #[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
+    use crate::capability::{
+        CapabilityMode, CapabilitySettings, mint_capability_token, unix_time_now,
+    };
     use crate::config::RuntimeConfig;
     use crate::panel::NodeInfo;
     use crate::state::{NodeState, UserEntry};
@@ -580,7 +664,11 @@ mod tests {
     use crate::vless::VlessContext;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
-    use tokio_tungstenite::tungstenite::{client::IntoClientRequest, http::HeaderValue};
+    use tokio_tungstenite::tungstenite::{
+        Error,
+        client::IntoClientRequest,
+        http::{HeaderValue, Request, StatusCode},
+    };
     use uuid::Uuid;
 
     fn runtime() -> RuntimeConfig {
@@ -643,6 +731,116 @@ mod tests {
         data.extend_from_slice(&[127, 0, 0, 1]);
         data.extend_from_slice(payload);
         data
+    }
+
+    const CAPABILITY_SECRET: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+
+    fn capability_secret() -> [u8; 32] {
+        base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(CAPABILITY_SECRET)
+            .unwrap()
+            .try_into()
+            .unwrap()
+    }
+
+    fn capability_node(mode: CapabilityMode) -> NodeInfo {
+        let mut node = node_fixture();
+        node.id = 10;
+        node.network_settings.as_mut().unwrap().capability = Some(CapabilitySettings {
+            mode,
+            header: "X-Wxmuma-Capability".to_owned(),
+            max_ttl_sec: 300,
+            clock_skew_sec: 120,
+            current: Some(crate::capability::CapabilityKey {
+                kid: "current".to_owned(),
+                secret: CAPABILITY_SECRET.to_owned(),
+            }),
+            previous: None,
+        });
+        node
+    }
+
+    fn capability_request(port: u16, path: &str, host: &str) -> Request<()> {
+        let mut request = format!("ws://127.0.0.1:{port}{path}")
+            .into_client_request()
+            .unwrap();
+        request
+            .headers_mut()
+            .insert("Host", HeaderValue::from_str(host).unwrap());
+        request
+    }
+
+    fn sign_capability_request(
+        request: &Request<()>,
+        kid: &str,
+        node_id: u32,
+        iat: i64,
+        exp: i64,
+    ) -> String {
+        let key = request
+            .headers()
+            .get("sec-websocket-key")
+            .and_then(|value| value.to_str().ok())
+            .unwrap();
+        let host = request
+            .headers()
+            .get("host")
+            .and_then(|value| value.to_str().ok())
+            .unwrap();
+        let target = request
+            .uri()
+            .path_and_query()
+            .map(|value| value.as_str())
+            .unwrap();
+        mint_capability_token(
+            &capability_secret(),
+            kid,
+            node_id,
+            host,
+            target,
+            key,
+            iat,
+            exp,
+            rand::random(),
+        )
+        .unwrap()
+    }
+
+    async fn websocket_status(request: Request<()>) -> StatusCode {
+        let uri = request.uri().clone();
+        match tokio_tungstenite::connect_async(request).await {
+            Ok((_, response)) => response.status(),
+            Err(Error::Http(response)) => response.status(),
+            Err(error) => panic!("unexpected WebSocket error for {uri}: {error}"),
+        }
+    }
+
+    async fn capability_status(mut request: Request<()>, token: &str) -> StatusCode {
+        request
+            .headers_mut()
+            .insert("X-Wxmuma-Capability", HeaderValue::from_str(token).unwrap());
+        websocket_status(request).await
+    }
+
+    async fn start_capability_listener(
+        node: NodeInfo,
+        nonce_capacity: Option<usize>,
+    ) -> (NodeListener, CancellationToken) {
+        let manager = TlsManager::new();
+        manager.apply_node(&node, &runtime()).unwrap();
+        let mut config = ListenerConfig::from_node(&node, &runtime(), &manager, None).unwrap();
+        if let Some(capacity) = nonce_capacity {
+            config.capability = config.capability.with_nonce_capacity(capacity).unwrap();
+        }
+        let cancel = CancellationToken::new();
+        let listener = NodeListener::start(
+            Arc::new(config),
+            vless_context(Uuid::new_v4()),
+            cancel.clone(),
+        )
+        .await
+        .unwrap();
+        (listener, cancel)
     }
 
     #[test]
@@ -1165,6 +1363,370 @@ mod tests {
         let (new_ws, _) = tokio_tungstenite::connect_async(new_path).await.unwrap();
         drop(new_ws);
         drop(ws);
+        cancel.cancel();
+        listener.wait().await;
+    }
+
+    #[tokio::test]
+    async fn capability_required_rejects_invalid_handshakes_with_404() {
+        let (listener, cancel) =
+            start_capability_listener(capability_node(CapabilityMode::Required), None).await;
+        let port = listener.local_addr.port();
+        let host = "hk2.wxmuma.cc.cd";
+
+        assert_eq!(
+            websocket_status(capability_request(port, "/cdn-api", host)).await,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            capability_status(capability_request(port, "/cdn-api", host), "v1.bad.bad").await,
+            StatusCode::NOT_FOUND
+        );
+
+        let now = unix_time_now();
+        let wrong_secret = capability_request(port, "/cdn-api", host);
+        let wrong_secret_token = mint_capability_token(
+            &[0x55; 32],
+            "current",
+            10,
+            host,
+            "/cdn-api",
+            wrong_secret
+                .headers()
+                .get("sec-websocket-key")
+                .and_then(|value| value.to_str().ok())
+                .unwrap(),
+            now,
+            now + 300,
+            rand::random(),
+        )
+        .unwrap();
+        assert_eq!(
+            capability_status(wrong_secret, &wrong_secret_token).await,
+            StatusCode::NOT_FOUND
+        );
+
+        let expired = capability_request(port, "/cdn-api", host);
+        let expired_token = sign_capability_request(&expired, "current", 10, now - 600, now - 301);
+        assert_eq!(
+            capability_status(expired, &expired_token).await,
+            StatusCode::NOT_FOUND
+        );
+
+        let replay = capability_request(port, "/cdn-api", host);
+        let replay_token = sign_capability_request(&replay, "current", 10, now, now + 300);
+        assert_eq!(
+            capability_status(replay.clone(), &replay_token).await,
+            StatusCode::SWITCHING_PROTOCOLS
+        );
+        assert_eq!(
+            capability_status(replay, &replay_token).await,
+            StatusCode::NOT_FOUND
+        );
+
+        let cross_host = capability_request(port, "/cdn-api", host);
+        let cross_host_token = sign_capability_request(&cross_host, "current", 10, now, now + 300);
+        let mut cross_host = cross_host;
+        cross_host
+            .headers_mut()
+            .insert("Host", HeaderValue::from_static("evil.example.com"));
+        assert_eq!(
+            capability_status(cross_host, &cross_host_token).await,
+            StatusCode::NOT_FOUND
+        );
+
+        let cross_path = capability_request(port, "/cdn-api", host);
+        let cross_path_token = sign_capability_request(&cross_path, "current", 10, now, now + 300);
+        let mut cross_path = capability_request(port, "/other", host);
+        cross_path.headers_mut().insert(
+            "X-Wxmuma-Capability",
+            HeaderValue::from_str(&cross_path_token).unwrap(),
+        );
+        assert_eq!(websocket_status(cross_path).await, StatusCode::NOT_FOUND);
+
+        let cross_key = capability_request(port, "/cdn-api", host);
+        let cross_key_token = sign_capability_request(&cross_key, "current", 10, now, now + 300);
+        let mut cross_key = cross_key;
+        cross_key.headers_mut().insert(
+            "Sec-WebSocket-Key",
+            HeaderValue::from_static("AAECAwQFBgcICQoLDA0ODg=="),
+        );
+        assert_eq!(
+            capability_status(cross_key, &cross_key_token).await,
+            StatusCode::NOT_FOUND
+        );
+
+        let cross_node = capability_request(port, "/cdn-api", host);
+        let cross_node_token = sign_capability_request(&cross_node, "current", 11, now, now + 300);
+        assert_eq!(
+            capability_status(cross_node, &cross_node_token).await,
+            StatusCode::NOT_FOUND
+        );
+
+        let tampered = capability_request(port, "/cdn-api", host);
+        let tampered_token = sign_capability_request(&tampered, "current", 10, now, now + 300);
+        let mut tampered_parts = tampered_token.split('.');
+        let version = tampered_parts.next().unwrap();
+        let payload = tampered_parts.next().unwrap();
+        let mac = tampered_parts.next().unwrap();
+        let replacement = if mac.starts_with('A') { "B" } else { "A" };
+        let tampered_token = format!("{version}.{payload}.{replacement}{}", &mac[1..]);
+        assert_eq!(
+            capability_status(tampered, &tampered_token).await,
+            StatusCode::NOT_FOUND
+        );
+
+        let mut duplicate = capability_request(port, "/cdn-api", host);
+        let duplicate_token = sign_capability_request(&duplicate, "current", 10, now, now + 300);
+        duplicate.headers_mut().append(
+            "X-Wxmuma-Capability",
+            HeaderValue::from_str(&duplicate_token).unwrap(),
+        );
+        duplicate.headers_mut().append(
+            "X-Wxmuma-Capability",
+            HeaderValue::from_str(&duplicate_token).unwrap(),
+        );
+        assert_eq!(websocket_status(duplicate).await, StatusCode::NOT_FOUND);
+
+        let mut early = capability_request(port, "/cdn-api", host);
+        let early_token = sign_capability_request(&early, "current", 10, now, now + 300);
+        early.headers_mut().insert(
+            "Sec-WebSocket-Protocol",
+            HeaderValue::from_static("aGVsbG8"),
+        );
+        assert_eq!(
+            capability_status(early, &early_token).await,
+            StatusCode::NOT_FOUND
+        );
+
+        let valid = capability_request(port, "/cdn-api", host);
+        let valid_token = sign_capability_request(&valid, "current", 10, now, now + 300);
+        assert_eq!(
+            capability_status(valid, &valid_token).await,
+            StatusCode::SWITCHING_PROTOCOLS
+        );
+
+        cancel.cancel();
+        listener.wait().await;
+    }
+
+    #[tokio::test]
+    async fn capability_optional_and_off_preserve_legacy_clients() {
+        let (listener, cancel) =
+            start_capability_listener(capability_node(CapabilityMode::Optional), None).await;
+        let port = listener.local_addr.port();
+        let host = "hk2.wxmuma.cc.cd";
+        assert_eq!(
+            websocket_status(capability_request(port, "/cdn-api", host)).await,
+            StatusCode::SWITCHING_PROTOCOLS
+        );
+        assert_eq!(
+            capability_status(capability_request(port, "/cdn-api", host), "bad").await,
+            StatusCode::NOT_FOUND
+        );
+        let valid = capability_request(port, "/cdn-api", host);
+        let now = unix_time_now();
+        let token = sign_capability_request(&valid, "current", 10, now, now + 300);
+        assert_eq!(
+            capability_status(valid, &token).await,
+            StatusCode::SWITCHING_PROTOCOLS
+        );
+
+        let manager = TlsManager::new();
+        let off_node = capability_node(CapabilityMode::Off);
+        manager.apply_node(&off_node, &runtime()).unwrap();
+        let off_config =
+            Arc::new(ListenerConfig::from_node(&off_node, &runtime(), &manager, None).unwrap());
+        listener.update(off_config, vless_context(Uuid::new_v4()));
+        assert_eq!(
+            websocket_status(capability_request(port, "/cdn-api", host)).await,
+            StatusCode::SWITCHING_PROTOCOLS
+        );
+        assert_eq!(
+            capability_status(capability_request(port, "/cdn-api", host), "bad").await,
+            StatusCode::SWITCHING_PROTOCOLS
+        );
+
+        cancel.cancel();
+        listener.wait().await;
+    }
+
+    #[tokio::test]
+    async fn capability_invalid_update_keeps_previous_listener() {
+        let (listener, cancel) =
+            start_capability_listener(capability_node(CapabilityMode::Required), None).await;
+        let port = listener.local_addr.port();
+        let host = "hk2.wxmuma.cc.cd";
+
+        let mut invalid = capability_node(CapabilityMode::Required);
+        invalid
+            .network_settings
+            .as_mut()
+            .unwrap()
+            .capability
+            .as_mut()
+            .unwrap()
+            .current
+            .as_mut()
+            .unwrap()
+            .secret = "AA".to_owned();
+        let manager = TlsManager::new();
+        manager.apply_node(&invalid, &runtime()).unwrap();
+        assert!(ListenerConfig::from_node(&invalid, &runtime(), &manager, None).is_err());
+
+        assert_eq!(
+            websocket_status(capability_request(port, "/cdn-api", host)).await,
+            StatusCode::NOT_FOUND
+        );
+        let request = capability_request(port, "/cdn-api", host);
+        let now = unix_time_now();
+        let token = sign_capability_request(&request, "current", 10, now, now + 300);
+        assert_eq!(
+            capability_status(request, &token).await,
+            StatusCode::SWITCHING_PROTOCOLS
+        );
+        cancel.cancel();
+        listener.wait().await;
+    }
+
+    #[tokio::test]
+    async fn capability_replay_state_survives_listener_update() {
+        let node = capability_node(CapabilityMode::Required);
+        let (listener, cancel) = start_capability_listener(node.clone(), None).await;
+        let port = listener.local_addr.port();
+        let request = capability_request(port, "/cdn-api", "hk2.wxmuma.cc.cd");
+        let now = unix_time_now();
+        let token = sign_capability_request(&request, "current", 10, now, now + 300);
+        assert_eq!(
+            capability_status(request.clone(), &token).await,
+            StatusCode::SWITCHING_PROTOCOLS
+        );
+
+        let manager = TlsManager::new();
+        manager.apply_node(&node, &runtime()).unwrap();
+        let config =
+            Arc::new(ListenerConfig::from_node(&node, &runtime(), &manager, None).unwrap());
+        listener.update(config, vless_context(Uuid::new_v4()));
+        assert_eq!(
+            capability_status(request, &token).await,
+            StatusCode::NOT_FOUND
+        );
+        cancel.cancel();
+        listener.wait().await;
+    }
+
+    #[tokio::test]
+    async fn capability_nonce_concurrency_allows_only_one_upgrade() {
+        let (listener, cancel) =
+            start_capability_listener(capability_node(CapabilityMode::Required), None).await;
+        let port = listener.local_addr.port();
+        let request = capability_request(port, "/cdn-api", "hk2.wxmuma.cc.cd");
+        let now = unix_time_now();
+        let token = sign_capability_request(&request, "current", 10, now, now + 300);
+        let mut tasks = Vec::new();
+        for _ in 0..16 {
+            let request = request.clone();
+            let token = token.clone();
+            tasks.push(tokio::spawn(async move {
+                capability_status(request, &token).await
+            }));
+        }
+        let mut upgrades = 0;
+        for task in tasks {
+            if task.await.unwrap() == StatusCode::SWITCHING_PROTOCOLS {
+                upgrades += 1;
+            }
+        }
+        assert_eq!(upgrades, 1);
+        cancel.cancel();
+        listener.wait().await;
+    }
+
+    #[tokio::test]
+    async fn capability_full_nonce_table_fails_closed() {
+        let (listener, cancel) =
+            start_capability_listener(capability_node(CapabilityMode::Required), Some(1)).await;
+        let port = listener.local_addr.port();
+        let host = "hk2.wxmuma.cc.cd";
+        let now = unix_time_now();
+        let first = capability_request(port, "/cdn-api", host);
+        let first_token = sign_capability_request(&first, "current", 10, now, now + 300);
+        assert_eq!(
+            capability_status(first, &first_token).await,
+            StatusCode::SWITCHING_PROTOCOLS
+        );
+        let second = capability_request(port, "/cdn-api", host);
+        let second_token = sign_capability_request(&second, "current", 10, now, now + 300);
+        assert_eq!(
+            capability_status(second, &second_token).await,
+            StatusCode::NOT_FOUND
+        );
+        cancel.cancel();
+        listener.wait().await;
+    }
+
+    #[tokio::test]
+    async fn capability_key_rotation_accepts_current_and_previous() {
+        let mut node = capability_node(CapabilityMode::Required);
+        node.network_settings
+            .as_mut()
+            .unwrap()
+            .capability
+            .as_mut()
+            .unwrap()
+            .previous = Some(crate::capability::CapabilityKey {
+            kid: "old".to_owned(),
+            secret: CAPABILITY_SECRET.to_owned(),
+        });
+        let (listener, cancel) = start_capability_listener(node, None).await;
+        let port = listener.local_addr.port();
+        let host = "hk2.wxmuma.cc.cd";
+        let now = unix_time_now();
+        for kid in ["current", "old"] {
+            let request = capability_request(port, "/cdn-api", host);
+            let token = sign_capability_request(&request, kid, 10, now, now + 300);
+            assert_eq!(
+                capability_status(request, &token).await,
+                StatusCode::SWITCHING_PROTOCOLS
+            );
+        }
+
+        let mut rotated = capability_node(CapabilityMode::Required);
+        let capability = rotated
+            .network_settings
+            .as_mut()
+            .unwrap()
+            .capability
+            .as_mut()
+            .unwrap();
+        capability.previous = Some(crate::capability::CapabilityKey {
+            kid: "current".to_owned(),
+            secret: CAPABILITY_SECRET.to_owned(),
+        });
+        capability.current = Some(crate::capability::CapabilityKey {
+            kid: "new".to_owned(),
+            secret: CAPABILITY_SECRET.to_owned(),
+        });
+        let manager = TlsManager::new();
+        manager.apply_node(&rotated, &runtime()).unwrap();
+        let config =
+            Arc::new(ListenerConfig::from_node(&rotated, &runtime(), &manager, None).unwrap());
+        listener.update(config, vless_context(Uuid::new_v4()));
+
+        let request = capability_request(port, "/cdn-api", host);
+        let old_token = sign_capability_request(&request, "old", 10, now, now + 300);
+        assert_eq!(
+            capability_status(request, &old_token).await,
+            StatusCode::NOT_FOUND
+        );
+        for kid in ["current", "new"] {
+            let request = capability_request(port, "/cdn-api", host);
+            let token = sign_capability_request(&request, kid, 10, now, now + 300);
+            assert_eq!(
+                capability_status(request, &token).await,
+                StatusCode::SWITCHING_PROTOCOLS
+            );
+        }
         cancel.cancel();
         listener.wait().await;
     }

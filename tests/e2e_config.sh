@@ -84,6 +84,10 @@ EOF
 
 python3 "$MOCK" --state "$DIR/state.json" --port "$PANEL" --dir "$DIR" > "$DIR/mock.out" 2>&1 &
 MOCK_PID=$!
+for _ in $(seq 1 50); do
+  curl -s --max-time 1 "http://127.0.0.1:$PANEL/api/v2/server/config" >/dev/null 2>&1 && break
+  sleep 0.1
+done
 "$NODE" --config "$DIR/config.json" > "$DIR/node.out" 2>&1 &
 NODE_PID=$!
 cleanup() {

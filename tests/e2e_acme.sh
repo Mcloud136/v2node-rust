@@ -39,6 +39,7 @@ start_pebble() {
   fi
   for _ in $(seq 1 30); do
     if curl -sk --max-time 1 https://localhost:14000/dir >/dev/null 2>&1; then
+      cp /opt/pebble/root-ca.pem /opt/pebble/ca.pem
       return 0
     fi
     sleep 0.2
@@ -140,6 +141,10 @@ cp "$DIR/state1.json" "$DIR/state.json"
 start_pebble 0
 python3 "$MOCK" --state "$DIR/state.json" --port "$PANEL" --dir "$DIR" > "$DIR/mock.out" 2>&1 &
 MOCK_PID=$!
+for _ in $(seq 1 50); do
+  curl -s --max-time 1 "http://127.0.0.1:$PANEL/api/v2/server/config" >/dev/null 2>&1 && break
+  sleep 0.1
+done
 python3 "$CFMOCK" --port "$CFPORT" --dir "$DIR" > "$DIR/cfmock.out" 2>&1 &
 CF_PID=$!
 "$NODE" --config "$DIR/config.json" > "$DIR/node.out" 2>&1 &

@@ -38,6 +38,9 @@ jobs:
       - name: Test
         run: cargo test --workspace --verbose
 
+      - name: Capability token cross-language vector
+        run: python3 tests/capability_token_reference.py
+
   # 观测作业：pedantic / nursery 全量报告，用于逐步收敛，不阻断合并。
   # 基线记录见 docs/m1-completion-plan.md 的 Q-1。
   strict-report:
