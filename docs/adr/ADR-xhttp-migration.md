@@ -48,7 +48,7 @@
 - TCP-first；UDP/XUDP、H3、`stream-one`、XMUX 高级调优、真实 IP 断言不进入首版默认范围。
 - UDP 未验证前 XHTTP 节点视为 TCP-only；依赖 UDP 的用户继续 WS。
 - Cloudflare 首版目标是客户端 H2 + packet-up；stream-up 作为候选单独验证。
-- 设备数语义未恢复：Bridge 侧源 IP 为 `127.0.0.1`，不得把它伪装成真实设备 IP；是否保留“按 IP 设备数”需产品决定，若保留则真实 IP/身份断言是独立 P0。
+- 设备数语义未恢复：Bridge 侧源 IP 为 `127.0.0.1`，不得把它伪装成真实设备 IP；首版 Bridge **不执行 IP 设备数限制且不上报在线 IP**，速度限制仍生效。若业务必须保留“按 IP 设备数”，真实 IP/身份断言是独立 P0，未完成则 XHTTP 生产灰度为 No-Go；若接受新语义，需改为并发会话数并同步修改面板描述与验收。
 
 ### 6. 部署
 

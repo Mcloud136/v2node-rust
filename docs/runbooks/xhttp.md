@@ -99,6 +99,13 @@ ingress:
 - **Quick Tunnel 不能用于验收**：其 Worker 会缓冲流式响应（最小 SSE 8s 0 字节），XHTTP packet-up/stream-up 客户端会超时。必须使用独立测试域名 + 命名 Tunnel。
 - Access/WAF/Cache Bypass 需在命名 Tunnel 上单独验证；不得为 stream-up 打开 gRPC 后仍宣称 Access 有效。
 
+## 已知限制
+
+- 设备数：Bridge 只看到 sidecar 回环地址，首版**不执行 IP 设备数限制，也不上报在线 IP**；不得把 `127.0.0.1` 当作真实设备 IP。生产灰度前必须决定“可信真实 IP”或“并发会话数”语义。
+- UDP/XUDP、H3、XMUX 高级调优不进入首版；相关用户继续 WS。
+- Cloudflare 必须使用命名 Tunnel；Quick Tunnel 会缓冲流式响应，不能用于验收。
+- MClash XHTTP 已实现 packet-up/TLS/h2，但未发布、未跑 Flutter 门禁；XHTTP+ECH 首版失败关闭。
+
 ## 验证
 
 ```bash
