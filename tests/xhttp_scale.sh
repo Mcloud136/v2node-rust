@@ -67,6 +67,8 @@ state = {
         "server_port": 23110,
         "network": "xhttp",
         "network_settings": {
+            "path": "/xhttp",
+            "headers": {"Host": "rust.example"},
             "bridge": {"port": 23110},
             "xray": {"api_endpoint": "http://127.0.0.1:23100", "inbound_tag": "xhttp-in"},
         },
@@ -77,7 +79,12 @@ state = {
         "encryption": "none",
         "encryption_settings": None,
         "trusted_x_forwarded_for": [],
-        "base_config": {"push_interval": 2, "pull_interval": 2},
+        "base_config": {
+            "push_interval": 2,
+            "pull_interval": 2,
+            "node_report_min_traffic": 0,
+            "device_online_min_traffic": 0,
+        },
         "routes": [],
     },
     "users": {"users": users},
