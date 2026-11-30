@@ -10,6 +10,7 @@ mod panel;
 mod state;
 mod tls;
 mod vless;
+mod xray_sync;
 
 // C0b：协议实现已抽到 `v2node-proto`。此处 re-export 保留 `crate::encryption::*`
 // 路径，避免一次性改动 vless.rs / node.rs / 单测中的既有引用；角色解耦完成后移除。
