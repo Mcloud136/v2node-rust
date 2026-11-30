@@ -44,6 +44,7 @@
 ## 2026-11-30 实际状态
 
 - 面板热补丁与 `node_api_credentials` 迁移已完成；四节点控制面 token 已逐台安装，跨节点拒绝验证通过。
+- 面板已支持 MClash 私有订阅识别：`User-Agent: Mclash/...` 或 `X-Mclash-Client: MClash` 会收到 per-proxy capability、`alpn=[\"http/1.1\"]` 与 `require-alpn=true`；通用客户端仍不含 secret。
 - McloudClient `0.3.1` 仅作为参考实现完成双渠道发布与签名/哈希验证；用户已确认生产客户端目标迁移为 MClash，适配工作已转交 MClash 会话。
 - Node 1/3/10/30 均为 `optional`：无令牌与有效令牌均到达 WS Upgrade，错误令牌统一 404。
 - 参考 `client-core 0.3.1` 经 IPC 注入 secret 后已通过 WS Upgrade；测试使用无效 UUID，后续按预期得到 `vless_failed`，证明不是 capability 拒绝。MClash 需完成同等联调。
