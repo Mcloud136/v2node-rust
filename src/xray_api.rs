@@ -26,7 +26,7 @@ use generated::xray::{
             RemoveUserOperation, handler_service_client::HandlerServiceClient,
         },
         router::{
-            RoutingRule,
+            Config as RouterConfig, RoutingRule,
             command::{
                 AddRuleRequest, RemoveRuleRequest, routing_service_client::RoutingServiceClient,
             },
@@ -265,8 +265,12 @@ fn add_rule_request(rule_tag: &str, email: &str, outbound_tag: &str) -> AddRuleR
         target_tag: Some(TargetTag::Tag(outbound_tag.to_owned())),
         ..RoutingRule::default()
     };
+    let config = RouterConfig {
+        rule: vec![rule],
+        ..RouterConfig::default()
+    };
     AddRuleRequest {
-        config: Some(typed_message("xray.app.router.RoutingRule", &rule)),
+        config: Some(typed_message("xray.app.router.Config", &config)),
         should_append: true,
     }
 }
@@ -332,8 +336,9 @@ mod tests {
         let request = add_rule_request("xhttp-route-7", "user:7", "xhttp-out-7");
         assert!(request.should_append);
         let config = request.config.expect("config");
-        assert_eq!(config.r#type, "xray.app.router.RoutingRule");
-        let rule = RoutingRule::decode(config.value.as_slice()).expect("decode rule");
+        assert_eq!(config.r#type, "xray.app.router.Config");
+        let config = RouterConfig::decode(config.value.as_slice()).expect("decode config");
+        let rule = config.rule.first().expect("rule");
         assert_eq!(rule.rule_tag, "xhttp-route-7");
         assert_eq!(rule.user_email, vec!["user:7".to_owned()]);
         assert_eq!(
