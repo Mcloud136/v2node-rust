@@ -79,6 +79,16 @@
 5. 连续观察 24 小时：`token_valid_total / requests_total`、拒绝率、合法连接失败率、分段指标与错误日志均不得异常。
 6. 任一门禁失败，立即按下方回滚切回 `optional`，记录失败原因后再决定是否重试。
 
+## 私有订阅 UA/Origin 策略
+
+面板对自研客户端私有订阅统一注入 `http-headers`，仅在私有 MClash 通道输出：
+
+- 默认：`user_agent=MClash`，不发送 Origin/Accept-Language；固定产品标识并去掉版本指纹。
+- 覆盖：在面板配置 `v2board.mclash_http_headers` 设置数组，键为 `user_agent`、`origin`、`accept_language`。
+- 回滚：将 `v2board.mclash_http_headers` 置为 `[]` 并刷新订阅，客户端回到自身默认 UA，无需改客户端。
+- 安全守卫：含 CR/LF 的值直接丢弃；通用 ClashMeta/Singbox 订阅不携带该字段。
+- 发布顺序：先部署包含该策略的面板版本，再发布客户端；未部署面板时客户端使用自身默认 UA。
+
 ## 回滚
 
 - 使用同一管理员 capability 接口提交 `{"server_id": <node_id>, "action": "update", "mode": "optional"}`；确认节点配置拉取到 `optional` 且旧客户端无令牌握手恢复。
