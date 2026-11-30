@@ -41,6 +41,26 @@
    - Node 3 → Node 10 → Node 30。
    - 每台重复备份、部署、负向测试、观察。
 
+## 2026-11-30 实际状态
+
+- 面板热补丁与 `node_api_credentials` 迁移已完成；四节点控制面 token 已逐台安装，跨节点拒绝验证通过。
+- McloudClient `0.3.1` 已在 GitHub/Gitee 双渠道发布，签名 manifest 与安装包 SHA-256 已验证。
+- Node 1/3/10/30 均为 `optional`：无令牌与有效令牌均到达 WS Upgrade，错误令牌统一 404。
+- 真实 `client-core 0.3.1` 经 IPC 注入 secret 后已通过 WS Upgrade；测试使用无效 UUID，后续按预期得到 `vless_failed`，证明不是 capability 拒绝。
+- 当前生产访问日志仍只观察到 `McloudClient/0.2.0`，因此**不得**切 `required`。
+
+### required 切换门禁
+
+在 Node 1 切 `required` 前必须同时满足：
+
+1. 连续 24 小时访问日志中 `McloudClient/0.3.1` 占活跃客户端比例 ≥95%，且无 0.3.0 残留；
+2. optional 阶段无 capability 拒绝率异常、无合法连接失败率上升；
+3. 使用有效测试 UUID 完成 required + VLESS Encryption 的生产链路验收；
+4. 完成无令牌、错令牌、过期、重放、跨 Host/path、改 WebSocket Key 负向矩阵；
+5. 确认回滚到 optional 的配置与负责人可用。
+
+未满足任一项时保持 optional，不因发布完成而自动升级为 required。
+
 ## 回滚
 
 - 节点切回 `optional` 或 `off`。
