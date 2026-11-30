@@ -1,0 +1,239 @@
+#!/bin/bash
+# Two-user VLESS XHTTP -> Xray -> Rust bridge loopback test.
+set -euo pipefail
+
+DIR=$(mktemp -d /tmp/v2node-xhttp-two-user.XXXXXX)
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BIN=${BIN:-/opt/build-target/debug}
+XRAY=${XRAY:-/opt/xray-test/xray}
+NODE=$BIN/v2node-rust
+GEN=$BIN/gen_x25519
+MOCK=$SCRIPT_DIR/mock_panel.py
+HTTP=$SCRIPT_DIR/http_echo.py
+UUID1=11111111-1111-1111-1111-111111111111
+UUID2=22222222-2222-2222-2222-222222222222
+BRIDGE_PORT=22010
+XHTTP_PORT=22011
+SOCKS_A=22012
+SOCKS_B=22013
+HTTP_PORT=22014
+PANEL_PORT=28091
+HOST=rust.example
+MODE=${MODE:-packet-up}
+
+pids=()
+cleanup() {
+  for pid in "${pids[@]:-}"; do
+    kill "$pid" 2>/dev/null || true
+  done
+  for pid in "${pids[@]:-}"; do
+    wait "$pid" 2>/dev/null || true
+  done
+}
+trap cleanup EXIT
+
+fail() {
+  echo "XHTTP_TWO_USER_FAIL: $*"
+  for log in "$DIR"/*.log "$DIR"/*.out; do
+    [ -f "$log" ] || continue
+    echo "--- $log ---"
+    tail -n 100 "$log"
+  done
+  exit 1
+}
+
+keys=$("$GEN")
+rust_private=$(printf '%s\n' "$keys" | sed -n 's/^PRIVATE=//p')
+rust_public=$(printf '%s\n' "$keys" | sed -n 's/^PUBLIC=//p')
+[ -n "$rust_private" ] && [ -n "$rust_public" ] || fail "gen_x25519 failed"
+
+external=$("$XRAY" vlessenc)
+xray_decryption=$(printf '%s\n' "$external" | sed -n 's/^"decryption": "\(.*\)"$/\1/p' | head -n 1)
+xray_encryption=$(printf '%s\n' "$external" | sed -n 's/^"encryption": "\(.*\)"$/\1/p' | head -n 1)
+[ -n "$xray_decryption" ] && [ -n "$xray_encryption" ] || fail "xray vlessenc failed"
+rust_encryption="mlkem768x25519plus.native.1rtt.$rust_public"
+
+cat > "$DIR/config.json" <<EOF
+{
+  "Log": {"Level": "debug", "Output": "$DIR/node.log", "Access": "none", "Ansi": false},
+  "Nodes": [{"ApiHost": "http://127.0.0.1:$PANEL_PORT", "NodeID": 10, "ApiKey": "test", "Timeout": 5, "RetryCount": 1}],
+  "PprofPort": 0,
+  "Runtime": {
+    "ConfigWatchIntervalSecs": 1,
+    "PanelConnectTimeoutSecs": 3,
+    "PanelRequestTimeoutSecs": 5,
+    "PanelRetryCount": 1,
+    "PanelRetryBackoffMs": 100,
+    "DefaultPullIntervalSecs": 2,
+    "DefaultPushIntervalSecs": 2,
+    "WsHandshakeTimeoutSecs": 4,
+    "WsMaxHeaderBytes": 8192,
+    "WsEarlyDataMaxBytes": 2048,
+    "ConnectionIdleTimeoutSecs": 120,
+    "DrainTimeoutSecs": 5,
+    "TcpConnectTimeoutSecs": 5,
+    "UdpIdleTimeoutSecs": 5,
+    "RelayBufferSize": 32768,
+    "AllowPrivateTargets": true,
+    "TlsHandshakeTimeoutSecs": 4,
+    "TlsMinVersion": "1.2",
+    "TlsMaxVersion": "1.3",
+    "TlsAlpn": ["http/1.1"],
+    "CertReloadIntervalSecs": 5
+  },
+  "Acme": {
+    "DirectoryUrl": "https://acme-staging-v02.api.letsencrypt.org/directory",
+    "Email": "",
+    "AccountDir": "$DIR/acme",
+    "Http01Bind": "127.0.0.1:0",
+    "RenewCheckIntervalSecs": 86400
+  }
+}
+EOF
+
+cat > "$DIR/state.json" <<EOF
+{
+  "etag": "1",
+  "node": {
+    "id": 10,
+    "listen_ip": "127.0.0.1",
+    "server_port": $XHTTP_PORT,
+    "network": "xhttp",
+    "network_settings": {
+      "path": "/xhttp",
+      "headers": {"Host": "$HOST"},
+      "bridge": {"port": $BRIDGE_PORT}
+    },
+    "protocol": "vless",
+    "tls": 0,
+    "tls_settings": null,
+    "flow": "",
+    "encryption": "mlkem768x25519plus",
+    "encryption_settings": {"mode": "native", "rtt": "1rtt", "ticket": "0s", "server_padding": "", "client_padding": "", "private_key": "$rust_private", "password": "$rust_public"},
+    "trusted_x_forwarded_for": [],
+    "base_config": {"push_interval": 2, "pull_interval": 2, "node_report_min_traffic": 0, "device_online_min_traffic": 0},
+    "routes": []
+  },
+  "users": {"users": [
+    {"id": 1, "uuid": "$UUID1", "speed_limit": 0, "device_limit": 0},
+    {"id": 2, "uuid": "$UUID2", "speed_limit": 0, "device_limit": 0}
+  ]},
+  "alive": {"alive": {}}
+}
+EOF
+
+cat > "$DIR/xray-server.json" <<EOF
+{
+  "log": {"loglevel": "debug"},
+  "inbounds": [{
+    "tag": "xhttp-in",
+    "listen": "127.0.0.1",
+    "port": $XHTTP_PORT,
+    "protocol": "vless",
+    "settings": {
+      "clients": [
+        {"id": "$UUID1", "email": "user:1", "flow": ""},
+        {"id": "$UUID2", "email": "user:2", "flow": ""}
+      ],
+      "decryption": "$xray_decryption"
+    },
+    "streamSettings": {"network": "xhttp", "security": "none", "xhttpSettings": {"path": "/xhttp", "mode": "$MODE"}}
+  }],
+  "outbounds": [
+    {
+      "tag": "rust-out-1",
+      "protocol": "vless",
+      "settings": {"vnext": [{"address": "127.0.0.1", "port": $BRIDGE_PORT, "users": [{"id": "$UUID1", "encryption": "$rust_encryption", "level": 0}]}]},
+      "streamSettings": {"network": "tcp", "security": "none"}
+    },
+    {
+      "tag": "rust-out-2",
+      "protocol": "vless",
+      "settings": {"vnext": [{"address": "127.0.0.1", "port": $BRIDGE_PORT, "users": [{"id": "$UUID2", "encryption": "$rust_encryption", "level": 0}]}]},
+      "streamSettings": {"network": "tcp", "security": "none"}
+    }
+  ],
+  "routing": {"rules": [
+    {"type": "field", "user": ["user:1"], "outboundTag": "rust-out-1"},
+    {"type": "field", "user": ["user:2"], "outboundTag": "rust-out-2"}
+  ]}
+}
+EOF
+
+for spec in "A $SOCKS_A $UUID1" "B $SOCKS_B $UUID2"; do
+  set -- $spec
+  name=$1
+  socks=$2
+  uuid=$3
+  cat > "$DIR/xray-client-$name.json" <<EOF
+{
+  "log": {"loglevel": "debug"},
+  "inbounds": [{"tag": "socks", "listen": "127.0.0.1", "port": $socks, "protocol": "socks", "settings": {"udp": false}}],
+  "outbounds": [{
+    "tag": "xhttp-out",
+    "protocol": "vless",
+    "mux": {"enabled": false},
+    "settings": {"vnext": [{"address": "127.0.0.1", "port": $XHTTP_PORT, "users": [{"id": "$uuid", "encryption": "$xray_encryption", "level": 0}]}]},
+    "streamSettings": {"network": "xhttp", "security": "none", "xhttpSettings": {"path": "/xhttp", "mode": "$MODE"}}
+  }]
+}
+EOF
+done
+
+"$XRAY" run -test -c "$DIR/xray-server.json" >/dev/null || fail "xray server config invalid"
+"$XRAY" run -test -c "$DIR/xray-client-A.json" >/dev/null || fail "xray client A config invalid"
+"$XRAY" run -test -c "$DIR/xray-client-B.json" >/dev/null || fail "xray client B config invalid"
+
+python3 "$MOCK" --state "$DIR/state.json" --port "$PANEL_PORT" --dir "$DIR" > "$DIR/mock.out" 2>&1 &
+pids+=($!)
+for _ in $(seq 1 50); do
+  curl -s --max-time 1 "http://127.0.0.1:$PANEL_PORT/api/v2/server/config" >/dev/null 2>&1 && break
+  sleep 0.1
+done
+
+python3 "$HTTP" "$HTTP_PORT" > "$DIR/http.out" 2>&1 &
+pids+=($!)
+
+"$NODE" --config "$DIR/config.json" > "$DIR/node.out" 2>&1 &
+pids+=($!)
+for _ in $(seq 1 60); do
+  grep -q "XHTTP bridge listener started" "$DIR/node.log" 2>/dev/null && break
+  sleep 0.2
+done
+grep -q "VLESS encryption enabled" "$DIR/node.log" || fail "Rust encryption not enabled"
+grep -q "XHTTP bridge listener started" "$DIR/node.log" || fail "Rust bridge listener not started"
+
+"$XRAY" run -c "$DIR/xray-server.json" > "$DIR/xray-server.out" 2>&1 &
+pids+=($!)
+"$XRAY" run -c "$DIR/xray-client-A.json" > "$DIR/xray-client-A.out" 2>&1 &
+pids+=($!)
+"$XRAY" run -c "$DIR/xray-client-B.json" > "$DIR/xray-client-B.out" 2>&1 &
+pids+=($!)
+
+for port in "$SOCKS_A" "$SOCKS_B"; do
+  for _ in $(seq 1 60); do
+    if python3 -c "import socket; socket.create_connection(('127.0.0.1', $port), 0.2).close()" 2>/dev/null; then
+      break
+    fi
+    sleep 0.1
+  done
+done
+
+python3 -c "open('$DIR/expect-get','wb').write(b'x'*200000+b'END')"
+for spec in "A $SOCKS_A" "B $SOCKS_B"; do
+  set -- $spec
+  name=$1
+  socks=$2
+  curl -s --max-time 30 --socks5-hostname "127.0.0.1:$socks" "http://127.0.0.1:$HTTP_PORT/" -o "$DIR/get-$name.bin" || fail "GET through $name failed"
+  cmp -s "$DIR/expect-get" "$DIR/get-$name.bin" || fail "GET body mismatch for $name"
+done
+
+head -c 100000 /dev/urandom > "$DIR/post.bin"
+digest=$(curl -s --max-time 30 --socks5-hostname "127.0.0.1:$SOCKS_A" --data-binary "@$DIR/post.bin" "http://127.0.0.1:$HTTP_PORT/upload" || true)
+expected=$(sha256sum "$DIR/post.bin" | awk '{print $1}')
+[ "$digest" = "$expected" ] || fail "POST digest mismatch"
+
+sleep 4
+grep -q '"uid":1' "$DIR/reports.log" || fail "user 1 traffic missing"
+grep -q '"uid":2' "$DIR/reports.log" || fail "user 2 traffic missing"
+echo "XHTTP_TWO_USER_PASS mode=$MODE dir=$DIR"
