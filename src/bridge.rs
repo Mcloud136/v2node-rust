@@ -91,7 +91,8 @@ impl BridgeListener {
                         tokio::spawn(async move {
                             let _permit = permit;
                             if let Err(error) =
-                                vless::serve_with_options(stream, None, peer.ip(), context, false).await
+                                vless::serve_with_options(stream, None, peer.ip(), context, false, false)
+                                    .await
                             {
                                 debug!(peer = %peer, error = %error, "XHTTP bridge session ended");
                             }

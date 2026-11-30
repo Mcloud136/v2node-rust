@@ -40,7 +40,7 @@ pub async fn serve<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    serve_with_options(stream, early_data, client_ip, context, true).await
+    serve_with_options(stream, early_data, client_ip, context, true, true).await
 }
 
 pub async fn serve_with_options<S>(
@@ -49,6 +49,7 @@ pub async fn serve_with_options<S>(
     client_ip: IpAddr,
     context: Arc<VlessContext>,
     allow_udp: bool,
+    report_online: bool,
 ) -> Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -61,7 +62,7 @@ where
             .await
             .map_err(|_| anyhow!("VLESS encryption handshake timeout"))?
             .context("VLESS encryption handshake")?;
-        let result = serve_plain(app, client_ip, context.clone(), allow_udp).await;
+        let result = serve_plain(app, client_ip, context.clone(), allow_udp, report_online).await;
         let drain = Duration::from_secs(context.runtime.drain_timeout_secs.max(1));
         let mut pump = pump;
         if timeout(drain, &mut pump).await.is_err() {
@@ -69,7 +70,7 @@ where
         }
         result
     } else {
-        serve_plain(stream, client_ip, context, allow_udp).await
+        serve_plain(stream, client_ip, context, allow_udp, report_online).await
     }
 }
 
@@ -78,6 +79,7 @@ async fn serve_plain<S>(
     client_ip: IpAddr,
     context: Arc<VlessContext>,
     allow_udp: bool,
+    report_online: bool,
 ) -> Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -99,10 +101,11 @@ where
     }
 
     let link_token = context.cancel.child_token();
-    let _registration = context
-        .state
-        .links
-        .register(uuid, link_token.clone(), client_ip);
+    let _registration =
+        context
+            .state
+            .links
+            .register(uuid, link_token.clone(), report_online.then_some(client_ip));
     let bucket = context.state.limiter.bucket_for(uuid, user.speed_limit);
 
     match command {

@@ -302,7 +302,7 @@ impl Limiter {
 
 struct LinkEntry {
     token: CancellationToken,
-    client_ip: IpAddr,
+    client_ip: Option<IpAddr>,
 }
 
 #[derive(Default)]
@@ -320,7 +320,7 @@ impl LinkManager {
         self: &Arc<Self>,
         uuid: Uuid,
         token: CancellationToken,
-        client_ip: IpAddr,
+        client_ip: Option<IpAddr>,
     ) -> LinkRegistration {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         self.links
@@ -361,7 +361,9 @@ impl LinkManager {
         for user_links in self.links.iter() {
             let mut ips = Vec::new();
             for entry in user_links.value().iter() {
-                let ip = entry.value().client_ip;
+                let Some(ip) = entry.value().client_ip else {
+                    continue;
+                };
                 if !ips.contains(&ip) {
                     ips.push(ip);
                 }
@@ -442,11 +444,20 @@ mod tests {
         let links = Arc::new(LinkManager::new());
         let uuid = Uuid::new_v4();
         let ip: IpAddr = "203.0.113.7".parse().unwrap();
-        let registration = links.register(uuid, CancellationToken::new(), ip);
+        let registration = links.register(uuid, CancellationToken::new(), Some(ip));
         let online = links.active_online();
         assert_eq!(online.get(&uuid), Some(&vec![ip]));
         drop(registration);
         assert!(links.active_online().is_empty());
+    }
+
+    #[test]
+    fn active_online_skips_unreported_links() {
+        let links = Arc::new(LinkManager::new());
+        let uuid = Uuid::new_v4();
+        let registration = links.register(uuid, CancellationToken::new(), None);
+        assert!(links.active_online().is_empty());
+        drop(registration);
     }
 
     #[test]
