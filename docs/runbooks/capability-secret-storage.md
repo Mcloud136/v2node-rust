@@ -6,7 +6,7 @@
 - secret 不得写入 `managed-profile.json`、普通日志、崩溃转储或第三方通用订阅配置。
 - GUI 用户态使用现有 DPAPI/Credential Manager 保护 secret。
 - 内核运行在 session 0，不能直接解密当前用户态 DPAPI blob；secret 通过受控命名管道 IPC 临时注入，仅驻留内存能力配置快照。
-- 命名管道 ACL 维持 `SYSTEM + INTERACTIVE + 当前用户` 的最小授权边界。
+- 命名管道 ACL 维持 `SYSTEM + INTERACTIVE + 当前用户` 的最小授权边界；不得额外允许 `BA`、`Authenticated Users` 或 `Everyone`。若 Windows 提权场景需要扩大边界，必须先取得明确批准并记录实测证据。
 
 ## 服务端边界
 
