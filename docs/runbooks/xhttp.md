@@ -194,6 +194,8 @@ LEVELS="100 1000 5000" bash tests/xhttp_fallback_scale.sh
 
 客户端验证至少覆盖：Clash Verge/Mihomo 的 stream-up（含 encryption）成功、错误 encryption 失败、TCP 上下行、撤销后新连接失败、已建立连接被关闭、WS 节点仍可用。MClash 暂不作为门禁；其只实现 packet-up。
 
+fallback 模式的客户端测试可由测试客户端注入 `X-Forwarded-For` 与 secret 标记头；生产不得由客户端注入，必须由 Cloudflare 规则覆盖。
+
 ## 排障
 
 | 现象 | 检查 |

@@ -17,6 +17,8 @@ XHTTP_PORT=28411
 SOCKS_A=28412
 SOCKS_B=28413
 SOCKS_NOMARK=28414
+SOCKS_WRONG_UUID=28417
+SOCKS_WRONG_ENC=28418
 HTTP_PORT=28415
 HOLD_PORT=28416
 PANEL_PORT=28391
@@ -50,6 +52,11 @@ rust_private=$(printf '%s\n' "$keys" | sed -n 's/^PRIVATE=//p')
 rust_public=$(printf '%s\n' "$keys" | sed -n 's/^PUBLIC=//p')
 [ -n "$rust_private" ] && [ -n "$rust_public" ] || fail "gen_x25519 failed"
 client_encryption="mlkem768x25519plus.native.1rtt.$rust_public"
+wrong_keys=$("$GEN")
+wrong_public=$(printf '%s\n' "$wrong_keys" | sed -n 's/^PUBLIC=//p')
+[ -n "$wrong_public" ] || fail "second gen_x25519 failed"
+wrong_encryption="mlkem768x25519plus.native.1rtt.$wrong_public"
+wrong_uuid=$(python3 -c 'import uuid; print(uuid.uuid4())')
 
 if [ "$TLS" = 1 ]; then
   openssl req -x509 -newkey rsa:2048 -nodes -keyout "$DIR/key.pem" -out "$DIR/cert.pem" -days 1 -subj "/CN=$HOST" >/dev/null 2>&1 \
@@ -156,6 +163,8 @@ EOF
 
 write_client() {
   local name=$1 socks=$2 source_ip=$3 with_marker=$4
+  local uuid=${5:-$UUID}
+  local encryption=${6:-$client_encryption}
   local headers="\"X-Forwarded-For\": \"$source_ip\""
   if [ "$with_marker" = "1" ]; then
     headers="$headers, \"$MARKER\": \"1\""
@@ -166,7 +175,7 @@ write_client() {
   "inbounds": [{"tag": "socks", "listen": "127.0.0.1", "port": $socks, "protocol": "socks", "settings": {"udp": false}}],
   "outbounds": [{
     "protocol": "vless",
-    "settings": {"vnext": [{"address": "127.0.0.1", "port": $XHTTP_PORT, "users": [{"id": "$UUID", "encryption": "$client_encryption"}]}]},
+    "settings": {"vnext": [{"address": "127.0.0.1", "port": $XHTTP_PORT, "users": [{"id": "$uuid", "encryption": "$encryption"}]}]},
     "streamSettings": {"network": "xhttp", $client_security "xhttpSettings": {"path": "/xhttp", "mode": "stream-up", "headers": {$headers}}}
   }]
 }
@@ -176,9 +185,11 @@ EOF
 write_client A "$SOCKS_A" "203.0.113.10" 1
 write_client B "$SOCKS_B" "203.0.113.11" 1
 write_client NOMARK "$SOCKS_NOMARK" "203.0.113.12" 0
+write_client WRONG_UUID "$SOCKS_WRONG_UUID" "203.0.113.13" 1 "$wrong_uuid" "$client_encryption"
+write_client WRONG_ENC "$SOCKS_WRONG_ENC" "203.0.113.14" 1 "$UUID" "$wrong_encryption"
 
 "$XRAY" run -test -c "$DIR/xray-server.json" >/dev/null || fail "xray server config invalid"
-for name in A B NOMARK; do
+for name in A B NOMARK WRONG_UUID WRONG_ENC; do
   "$XRAY" run -test -c "$DIR/xray-client-$name.json" >/dev/null || fail "xray client $name config invalid"
 done
 
@@ -234,7 +245,7 @@ done
 python3 -c "import socket; socket.create_connection(('127.0.0.1', $XHTTP_PORT), 0.2).close()" 2>/dev/null \
   || fail "xray xhttp inbound did not start"
 
-for name in A B NOMARK; do
+for name in A B NOMARK WRONG_UUID WRONG_ENC; do
   socks_var="SOCKS_$name"
   socks=${!socks_var}
   "$XRAY" run -c "$DIR/xray-client-$name.json" > "$DIR/xray-client-$name.out" 2>&1 &
@@ -248,6 +259,18 @@ for name in A B NOMARK; do
   python3 -c "import socket; socket.create_connection(('127.0.0.1', $socks), 0.2).close()" 2>/dev/null \
     || fail "socks listener $socks did not start"
 done
+
+expect_fail() {
+  local socks=$1
+  local label=$2
+  if curl -s --max-time 8 --socks5-hostname "127.0.0.1:$socks" "http://127.0.0.1:$HTTP_PORT/" -o "$DIR/fail-$label.bin"; then
+    fail "unexpected success: $label"
+  fi
+  echo "NEGATIVE_OK $label"
+}
+
+expect_fail "$SOCKS_WRONG_UUID" wrong-uuid
+expect_fail "$SOCKS_WRONG_ENC" wrong-encryption
 
 python3 -c "open('$DIR/expect-get','wb').write(b'x'*200000+b'END')"
 curl -s --max-time 30 --socks5-hostname "127.0.0.1:$SOCKS_A" "http://127.0.0.1:$HTTP_PORT/" -o "$DIR/get-A.bin" \
