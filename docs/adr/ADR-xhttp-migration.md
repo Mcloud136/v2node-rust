@@ -1,8 +1,8 @@
 # ADR：VLESS WS → XHTTP 主传输迁移（v3.0）
 
-- 状态：Accepted（服务端实现与回环/客户端验证完成；生产灰度仍为 No-Go）
+- 状态：Accepted（2026-12-01 选定 stream-up 主路线；服务端/客户端验证完成；生产灰度仍为 No-Go）
 - 日期：2026-12-01
-- 关联：`ADR-xhttp-poc.md`、`ADR-xhttp-identity-propagation.md`、`docs/runbooks/xhttp.md`、计划 `lucid-sea-carp.md`
+- 关联：`ADR-xhttp-poc.md`、`ADR-xhttp-identity-propagation.md`、`docs/runbooks/xhttp.md`、`docs/benchmark-results/2026-12-01-xhttp-cf-mode-comparison.md`、计划 `lucid-sea-carp.md`
 
 ## 背景
 
@@ -20,6 +20,8 @@
 - 只新增 VLESS + XHTTP；不新增其他协议。
 - XHTTP 与 WS 是独立入口/独立节点；WS 数据面、订阅、能力令牌在迁移期保持。
 - 客户端手动选择回退，不做运行时自动切换；XHTTP 失败不依赖 Xray 回滚。
+- **XHTTP 主模式为 stream-up**：单个长连接上行 POST + 下行 GET，配合 TLS/H2 回源；理由见第 7 节。
+- `packet-up` 保留为实验/兼容模式，不作为新节点默认值。
 
 ### 2. 身份与记账
 
@@ -41,13 +43,15 @@
 ### 4. 能力令牌
 
 - XHTTP 不使用 `X-Wxmuma-Capability`；能力令牌继续只服务 WS。
-- 私有 MClash 通道在支持 XHTTP 前不接收 XHTTP 节点；其 ALPN/能力头与 WS 不混用。
+- 私有 MClash 通道目前只实现 `packet-up`：面板只向其下发 `mode=packet-up` 的 XHTTP 节点，stream-up 节点不下发；其 ALPN/能力头与 WS 不混用。
+- MClash 未发布，不作为本轮迁移验收门禁；在其支持 stream-up 前继续走 WS。
 
 ### 5. 首版范围
 
 - TCP-first；UDP/XUDP、H3、`stream-one`、XMUX 高级调优、真实 IP 断言不进入首版默认范围。
 - UDP 未验证前 XHTTP 节点视为 TCP-only；依赖 UDP 的用户继续 WS。
-- Cloudflare 首版目标是客户端 H2 + packet-up；stream-up 作为候选单独验证。
+- Cloudflare 生产目标是客户端 H2 + stream-up，且回源必须为 TLS/H2；packet-up 仅保留为实验/兼容模式。
+- stream-up 的硬前提：Xray XHTTP inbound 启用 TLS + ALPN h2（真实证书/受信 CA），cloudflared ingress 使用 `https://127.0.0.1:<port>` 并设置 `originRequest.http2Origin: true`。H1 明文回源下 stream-up 会 30s 无数据超时，切换隧道 transport（QUIC/HTTP2）无效。
 - 设备数语义未恢复：Bridge 侧源 IP 为 `127.0.0.1`，不得把它伪装成真实设备 IP；首版 Bridge **不执行 IP 设备数限制且不上报在线 IP**，速度限制仍生效。若业务必须保留“按 IP 设备数”，真实 IP/身份断言是独立 P0，未完成则 XHTTP 生产灰度为 No-Go；若接受新语义，需改为并发会话数并同步修改面板描述与验收。
 
 ### 6. 部署
@@ -57,27 +61,44 @@
 - `LimitCORE=0`；日志不得包含密钥、UUID 列表或订阅 URL。
 - Cloudflare 命名 Tunnel ingress 只新增 XHTTP path；现有生产路径 `^/cdn-api$` 保持不变。
 
+### 7. XHTTP 模式路线：stream-up（2026-12-01 决策）
+
+用户拍板选择 stream-up 作为主路线，依据与边界：
+
+- 回源协议是决定变量：同一 QUIC 命名 Tunnel 下，H1 明文回源 stream-up 30s 无数据超时；改为 TLS/H2 回源后 stream-up 通过（HTTP 200、约 2.1s），packet-up 同时通过（约 1.8s）。
+- HK/CF 全链路（Clash Verge/Mihomo 1.19.33 + 命名 Tunnel + H2 回源 + Rust Bridge + mock 记账）五项对比：
+  - TTFB P50/P95：stream 1.819/2.077s，packet 1.923/2.159s；
+  - 10MB 下载：stream 0.718 MB/s，packet 0.738 MB/s（约 -2.7%）；
+  - 5MB 上传：stream 0.558 MB/s，packet 0.303 MB/s（+84%）；
+  - 10×100KB 并发：均 10/10；stream P50 2.271s/max 2.584s，packet 2.739s/5.043s；
+  - 下载期资源：Xray 10.0%/9.6% CPU、38.8/37.7MB RSS；Rust 4.5%/3.6%；cloudflared 13.4%/12.5%。
+- 结论：stream-up 在完整用户链路（加密、Rust 鉴权/记账）可用，上传与并发优势明显，下载与资源基本持平，作为主路线。
+- `packet-up` 保留：回环实验、只实现 packet-up 的客户端、H1 回源应急预案；不作为新节点默认。
+- 现有生产 cloudflared 仍为 H1 回源；启用 stream-up 必须按 path/节点独立切 H2，不改 WS ingress，并重测 Access/WAF/Cache Bypass。
+- 完整方法与限制见 `docs/benchmark-results/2026-12-01-xhttp-cf-mode-comparison.md`。
+
 ## 证据
 
 - 双用户回环 E2E：加密 + XHTTP + 双用户隔离 + 唯一记账 + 撤销关闭活动连接（2.67/2.75s）+ Xray 重启重建；packet-up/stream-up 均通过。
 - 规模：100/1,000/5,000 用户启动同步 1.0/4.6/21.9s，RSS 29/59MB（5,000）；首尾用户流量通过；5,000 用户重启重建 15.6s。
 - Mihomo v1.19.33：VLESS Encryption + XHTTP + TLS + packet-up 访问公网 HTTP 200；错误 encryption 失败关闭。
 - Cloudflare：四台生产 cloudflared 均为配置文件的 H1 明文回源；Quick Tunnel 会缓冲流式响应（SSE 8s 0 字节），不能用于 XHTTP 验收。
+- 命名 Tunnel + H2 回源：stream-up 经完整 CF 链路 HTTP 200/577B/约 2.1s；packet-up 约 1.8s；HK/CF 全链路 Mihomo stream-up 含加密、Rust 鉴权/记账可用。
 
 ## 后果与未决
 
 - 每用户 outbound/routing 为 O(N)：5,000 对象可用，但同步/重建是秒级操作，需在灰度观察。
 - 不保留真实设备 IP；设备数/在线 IP 语义待产品决定。
-- Cloudflare 命名 Tunnel、Access/WAF/Cache Bypass 未验收；Quick Tunnel 的负结果不代表命名 Tunnel。
-- Shadowrocket 兼容性未验证；MClash XHTTP 尚未实现。
+- Cloudflare 命名 Tunnel 的 Access/WAF/Cache Bypass 未验收；Quick Tunnel 的负结果不代表命名 Tunnel。
+- Shadowrocket 兼容性未验证，按“暂缓/未验证”处理；MClash 仅实现 packet-up，stream-up 未实现，且未发布、非本轮门禁。
 - UDP 未支持，不能宣称 XHTTP 已完全替代 WS。
 
 ## 生产灰度门禁
 
 以下全部满足前保持 No-Go：
 
-1. 独立测试域名 + 命名 Tunnel 的 packet-up/stream-up 真实链路通过；
-2. 计划迁移的客户端（MClash/Clash Verge/Shadowrocket）通过 Encryption + XHTTP + TLS 组合；
+1. 独立测试域名 + 命名 Tunnel 的 stream-up（TLS/H2 回源）与 packet-up 对照通过；
+2. 计划迁移的客户端（Clash Verge/Mihomo 必须；Shadowrocket 暂缓）通过 Encryption + XHTTP + TLS + stream-up 组合；MClash 不作为门禁；
 3. 设备数/IP 语义有明确结论；
 4. 5,000 用户故障恢复、批量禁用与账单对账通过；
 5. WS 回退演练不改 UUID/密钥/账本。

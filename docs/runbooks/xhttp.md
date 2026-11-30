@@ -5,8 +5,8 @@
 ## 拓扑
 
 ```text
-客户端 --TLS/H2--> Cloudflare 边缘 --命名 Tunnel(H1 明文回源)--> cloudflared
-  --> 127.0.0.1:<xhttp_port> Xray XHTTP inbound（按加密策略拆分）
+客户端 --TLS/H2--> Cloudflare 边缘 --命名 Tunnel(QUIC)--> cloudflared
+  --TLS/H2 回源--> 127.0.0.1:<xhttp_port> Xray XHTTP inbound（按加密策略拆分，stream-up）
   --> Xray user:<id> --> 每用户 VLESS outbound（原 UUID + 节点加密）
   --> 127.0.0.1:<bridge_port> Rust VLESS Bridge（唯一鉴权/记账/限流/撤销）
   --> 目标网络
@@ -34,18 +34,21 @@ bash install.sh --api-host https://panel.example/ --node-id 10 --api-key <key> \
 
 unit 只有在对应配置存在且 Xray `run -test` 通过时才自动启动；否则只安装并告警。
 
-Xray 回环配置可用脚本生成（decryption 从文件读取，输出 0600，并在本机通过 `xray run -test`）：
+Xray 回环配置可用脚本生成（默认 **stream-up + TLS/ALPN h2**；decryption 从文件读取，输出 0600，并在本机通过 `xray run -test`）：
 
 ```bash
 sudo bash script/render-xray-config.sh \
   --xhttp-port 10002 --api-port 10085 --path /xhttp \
+  --tls-cert /etc/xray/origin.crt --tls-key /etc/xray/origin.key \
   --decryption-file /etc/xray/decryption.txt \
   --out /etc/xray/config.json
 ```
 
+- 脚本默认 `--mode stream-up`；`--mode packet-up` 仅用于回环实验、兼容只实现 packet-up 的客户端或 H1 回源应急预案。
+- 经 Cloudflare 的 stream-up 必须提供 `--tls-cert/--tls-key`，脚本会生成 `security: tls` + `alpn: ["h2"]`；缺少 TLS 时只允许本地实验。
 - 脚本只生成单个加密策略的 inbound；加密/非加密用户必须分别生成不同端口/path 的配置。
 - `decryption.txt` 是服务端密钥，权限必须是 0600，不能进日志/工单。
-- 脚本禁止非 `packet-up` 模式，并强制 XHTTP/API 仅监听 `127.0.0.1`。
+- 脚本强制 XHTTP/API 仅监听 `127.0.0.1`。
 
 ## 面板节点配置
 
@@ -54,6 +57,7 @@ sudo bash script/render-xray-config.sh \
   "network": "xhttp",
   "network_settings": {
     "path": "/xhttp",
+    "mode": "stream-up",
     "bridge": {"port": 22010},
     "xray": {"api_endpoint": "http://127.0.0.1:22100", "inbound_tag": "xhttp-in"}
   },
@@ -62,6 +66,7 @@ sudo bash script/render-xray-config.sh \
 }
 ```
 
+- `mode` 默认/主路线为 `stream-up`；`packet-up` 仅用于实验、兼容只实现 packet-up 的客户端或 H1 回源应急。
 - `bridge.port` 必须非零且只监听回环。
 - XHTTP 节点不启用能力令牌；能力令牌继续只用于 WS。
 - 加密/非加密用户必须落在不同 XHTTP inbound/path；`decryption: none` 不是兼容开关。
@@ -77,8 +82,10 @@ sudo bash script/render-xray-config.sh \
      "settings": {"rewriteAddress": "127.0.0.1"}},
     {"tag": "xhttp-in", "listen": "127.0.0.1", "port": 22011, "protocol": "vless",
      "settings": {"clients": [], "decryption": "<server decryption>"},
-     "streamSettings": {"network": "xhttp", "security": "none",
-       "xhttpSettings": {"path": "/xhttp", "mode": "packet-up"}}}
+     "streamSettings": {"network": "xhttp", "security": "tls",
+       "tlsSettings": {"certificates": [{"certificateFile": "/etc/xray/origin.crt",
+         "keyFile": "/etc/xray/origin.key"}], "alpn": ["h2"]},
+       "xhttpSettings": {"path": "/xhttp", "mode": "stream-up"}}}
   ],
   "outbounds": [{"tag": "direct", "protocol": "freedom"}],
   "routing": {"rules": [
@@ -95,7 +102,7 @@ sudo bash script/render-xray-config.sh \
 ## Cloudflare 配置要点
 
 - 生产四台均为配置文件启动，ingress 为 `http://127.0.0.1:10001`（Node 30 为 `10004`），未设置 `http2Origin`，即 H1 明文回源；`protocol: auto` 只影响隧道传输。
-- 现有 ingress 仅匹配 `^/cdn-api$`；XHTTP 需要新增 path 规则，例如：
+- **stream-up 必须使用 TLS/H2 回源**。现有 ingress 仅匹配 `^/cdn-api$`；新增 XHTTP 时使用独立 path + HTTPS 回源，例如：
 
 ```yaml
 ingress:
@@ -104,10 +111,13 @@ ingress:
     service: http://127.0.0.1:10001
   - hostname: hk2.wxmuma.cc.cd
     path: ^/xhttp
-    service: http://127.0.0.1:<xhttp_port>
+    service: https://127.0.0.1:<xhttp_port>
+    originRequest:
+      http2Origin: true
   - service: http_status:404
 ```
 
+- Xray 侧 TLS 证书必须被 cloudflared 信任（公共 CA，或安装 Cloudflare Origin CA 根）；不得用 `noTLSVerify` 上生产。
 - 不要在 XHTTP 切流时改动 WS ingress；回滚只需撤掉 XHTTP 规则。
 - **Quick Tunnel 不能用于验收**：其 Worker 会缓冲流式响应（最小 SSE 8s 0 字节），XHTTP packet-up/stream-up 客户端会超时。必须使用独立测试域名 + 命名 Tunnel。
 - Access/WAF/Cache Bypass 需在命名 Tunnel 上单独验证；不得为 stream-up 打开 gRPC 后仍宣称 Access 有效。
@@ -117,17 +127,21 @@ ingress:
 - 设备数：Bridge 只看到 sidecar 回环地址，首版**不执行 IP 设备数限制，也不上报在线 IP**；不得把 `127.0.0.1` 当作真实设备 IP。生产灰度前必须决定“可信真实 IP”或“并发会话数”语义。
 - UDP/XUDP、H3、XMUX 高级调优不进入首版；相关用户继续 WS。
 - Cloudflare 必须使用命名 Tunnel；Quick Tunnel 会缓冲流式响应，不能用于验收。
-- 首版 CF 只下发 packet-up。命名 Tunnel + H1 明文回源实测 packet-up 在 Xray 客户端、Mihomo、MClash 均通过；stream-up 30s 无数据超时。
-- **stream-up 的关键变量是回源协议，不是隧道 transport**：同一 QUIC 隧道下，把 XHTTP 回源改为 HTTPS/H2（Xray TLS ALPN h2 + `originRequest.http2Origin: true`）后，stream-up 实测 HTTP 200（约 2.1s），packet-up 也通过（约 1.8s）。
-  - 生产若启用 H2 回源：Xray XHTTP inbound 需 TLS + ALPN h2；cloudflared ingress 使用 `https://127.0.0.1:<port>` 且 `http2Origin: true`；必须使用真实证书/受信 CA，不得用 `noTLSVerify`。
+- **主路线为 stream-up + H2 回源**。HK/CF 全链路 Mihomo 实测可用（加密、Rust 鉴权/记账），10MB 下载略低于 packet-up，5MB 上传与并发明显更优。生产四台目前仍是 H1 回源；切换必须按 path/节点独立进行。
+- **stream-up 的关键变量是回源协议，不是隧道 transport**：同一 QUIC 隧道下，把 XHTTP 回源改为 HTTPS/H2（Xray TLS ALPN h2 + `originRequest.http2Origin: true`）后，stream-up 实测 HTTP 200（约 2.1s），packet-up 也通过（约 1.8s）；H1 明文回源下 stream-up 30s 无数据超时。
   - 不要全局切换：WS 入口保持现有 H1；先按 path/节点独立灰度，并重测 Mihomo/MClash/Shadowrocket、Access/WAF/Cache Bypass、长连接。
 - `protocol: auto/quic/http2` 只是 cloudflared↔Cloudflare 隧道传输，不改变回源 HTTP 版本；H1 回源下切换 transport 不能解决 stream-up 的请求体流式问题。
 - HK/CF 全链路 packet-up vs stream-up 基准（Mihomo、H2 回源、Rust Bridge 记账）见 `docs/benchmark-results/2026-12-01-xhttp-cf-mode-comparison.md`。
-- MClash XHTTP 已实现 packet-up/TLS/h2，但未发布、未跑 Flutter 门禁；XHTTP+ECH 首版失败关闭。
+- MClash 仅实现 packet-up/TLS/h2；面板只向私有 MClash 通道下发 `mode=packet-up` 的 XHTTP 节点，不下发 stream-up。MClash 未发布、非本轮门禁，继续走 WS。
 
 ## 验证
 
 ```bash
+# 渲染配置（默认 stream-up + TLS/ALPN h2）
+sudo bash script/render-xray-config.sh \
+  --tls-cert /etc/xray/origin.crt --tls-key /etc/xray/origin.key \
+  --decryption-file /etc/xray/decryption.txt --out /etc/xray/config.json
+
 # Xray 配置
 xray run -test -config /etc/xray/config.json
 
@@ -136,15 +150,15 @@ systemctl status v2node-rust xray-xhttp cloudflared-xhttp
 journalctl -u v2node-rust -u xray-xhttp --since '10 min ago'
 
 # 回环双用户（构建机）
-MODE=packet-up bash tests/xhttp_two_user.sh
 MODE=stream-up bash tests/xhttp_two_user.sh
+MODE=packet-up bash tests/xhttp_two_user.sh   # 兼容/实验
 
 # 规模
 LEVELS="100 1000 5000" bash tests/xhttp_scale.sh
 LEVELS=5000 RESTART=1 bash tests/xhttp_scale.sh
 ```
 
-客户端验证至少覆盖：正确 encryption 成功、错误 encryption 失败、TCP 上下行、撤销后新连接失败、已建立连接被关闭、WS 节点仍可用。
+客户端验证至少覆盖：Clash Verge/Mihomo 的 stream-up（含 encryption）成功、错误 encryption 失败、TCP 上下行、撤销后新连接失败、已建立连接被关闭、WS 节点仍可用。MClash 暂不作为门禁；其只实现 packet-up。
 
 ## 排障
 
@@ -155,6 +169,7 @@ LEVELS=5000 RESTART=1 bash tests/xhttp_scale.sh
 | Xray 重启后全部用户失效 | 查 Rust 日志 `xray inbound user set differs; rebuilding`；计数检测应在 2s 内触发 |
 | 用户撤销后旧连接不断 | 确认面板 etag 已更新、Rust 收到用户列表删除；实测活动会话约 2.7s 关闭 |
 | 客户端经 CF 超时 | 先确认是命名 Tunnel；Quick Tunnel 会缓冲 SSE/XHTTP 流式响应，不是协议问题 |
+| stream-up 经 CF 30s 无数据 | 回源是否仍为 H1；检查 Xray `security: tls` + `alpn: ["h2"]`、ingress `https://` + `http2Origin: true`、证书是否被 cloudflared 信任；切换隧道 transport 无效 |
 | 加密用户被拒 | 检查 inbound `decryption` 与客户端 `encryption` 是否同一入口、同一参数；不得改 `none` 绕过 |
 
 ## 回滚
@@ -167,6 +182,7 @@ LEVELS=5000 RESTART=1 bash tests/xhttp_scale.sh
 ## 安全
 
 - 不把 Xray/Bridge/API 绑定到非回环；Bridge 只接受回环。
+- 回源 TLS 使用真实证书/受信 CA；生产禁止 `noTLSVerify`。
 - 不记录 UUID 列表、订阅 URL、加密密钥或完整配置到日志/工单。
 - 固定版本 + SHA-256；禁止追随 `main`。
 - `LimitCORE=0`；不要重新开启 core dump。
