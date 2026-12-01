@@ -103,6 +103,6 @@
 
 1. 独立测试域名 + 命名 Tunnel 的 stream-up（TLS/H2 回源）与 packet-up 对照通过；
 2. 计划迁移的客户端（Clash Verge/Mihomo 必须；Shadowrocket 暂缓）通过 Encryption + XHTTP + TLS + stream-up 组合；MClash 不作为门禁；
-3. 设备数/IP 语义已验证：fallback 模式 + Cloudflare Transform Rule 的真实 IP 链路通过，且标记缺失时失败关闭；生产规则仍待部署验证；
+3. 设备数/IP 语义已在回环 E2E 验证（fallback + PROXY v2，标记缺失时失败关闭，设备限制/在线 IP/撤销生效）；Cloudflare Transform Rule 的真实边缘链路仍待验证与部署；
 4. 5,000 用户故障恢复、批量禁用与账单对账通过；
 5. WS 回退演练不改 UUID/密钥/账本。
