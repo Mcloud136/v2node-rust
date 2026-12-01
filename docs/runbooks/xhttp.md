@@ -137,6 +137,7 @@ ingress:
 
 `bridge.fallback=true` 时，Xray 只信任带 secret 标记头的 `X-Forwarded-For`。必须在 Cloudflare 边缘（按 XHTTP 主机名/路径过滤）配置一条 Modify Request Header 规则：
 
+- 过滤示例：`http.host eq "hk2.wxmuma.cc.cd" and starts_with(http.request.uri.path, "/xhttp")`，避免影响同域名的 WS 路径。
 - **Set** `X-Forwarded-For` = `cf.connecting_ip`（覆盖，不是追加）。
 - **Set** `<secret marker>` = `1`；标记头名与 `--trusted-xff-marker`、Xray `sockopt.trustedXForwardedFor` 完全一致。
 - 标记头名使用随机值（如 `X-Wxmuma-Edge-` + 16 hex），不写入订阅、日志或工单。
