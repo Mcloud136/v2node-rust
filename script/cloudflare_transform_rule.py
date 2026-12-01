@@ -71,6 +71,11 @@ def require_env():
 
 def verify_token():
     status, payload = api("GET", "/user/tokens/verify")
+    if status == 401 and TOKEN.startswith("cfat_"):
+        # New cfat_ tokens may reject this endpoint; zone lookup below is the
+        # authoritative check for the requested zone.
+        print("NOTE: cfat_ token does not support /user/tokens/verify; using zone lookup")
+        return
     if status != 200 or not payload.get("success"):
         fail("Cloudflare token verification failed")
     if payload.get("result", {}).get("status") != "active":

@@ -198,6 +198,7 @@ bash cloudflare_fallback_e2e.sh
 
 - `APPLY_RULE=1` 要求 `CF_TOKEN_FILE` 同时具备 Zone DNS Edit 与 Transform Rules Edit；脚本退出时清理规则、Tunnel 与 DNS。
 - `CF_RULE_TOOL` 在 Node10 可指向 `/tmp/xhttp-fb-test/cloudflare_transform_rule.py`。
+- `cfat_` 前缀的新 Token 可能不支持 `/user/tokens/verify`（返回 401）；工具会回退到 Zone 查询。Token 必须属于拥有 `wxmuma.cc.cd` 的账户（`Wxmuma@qq.com's Account`），仅覆盖 `wxmuma.cn` 的 Token 无法用于该 Zone。
 - `CLIENT=mihomo` 时脚本只起测试栈/Tunnel，输出 `/mihomo.yaml` 与 done 文件路径，供本地 Mihomo 经 CF 连接；客户端完成后 `touch` done，脚本断言真实 IP 并清理。需传 `EXPECT_IP=<本地公网 IPv4>`。
 - 大流量：`SOAK_MB=50`（或 `95`）会在同一临时 Tunnel 上跑下载/上传；95MiB 通过，100MiB（104,857,600B）下载被截断，生产按接近 100MB 限制处理。
 
