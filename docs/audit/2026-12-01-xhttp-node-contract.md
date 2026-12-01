@@ -29,7 +29,16 @@
 - 已知边界：Cloudflare 单请求约 100MB 上限；GET 125s 无字节读超时；长连接继续走 WS。
 - Cache/边缘只读复核：对 `/xhttp/audit-<ts>` 经真实 CF H2 请求返回 `HTTP/2 400`、`cf-cache-status: DYNAMIC`，未命中缓存；Zone `cache_level=aggressive` 未缓存该 XHTTP 路径。
 - Access 只读复核：账户 Access apps 数量为 0；当前 XHTTP 不具备 Access 层保护，不能宣称 Access 已覆盖 GET/POST。
-- WAF：未做独立 WAF/速率规则验收；MClash 95MiB 上传通过说明当前路径未被 413/规则拦截，但不等于 WAF 全量验收。
+- WAF/规则只读复核：Cloudflare Rulesets 中 `http_request_firewall_custom`、`http_ratelimit`、`http_request_cache_settings`、`http_request_origin` 的 zone default 规则均为 0 条；Managed Free/Traffic 规则也未列出自定义规则。未发现会误伤 XHTTP 的自定义 WAF/速率/缓存规则；Managed WAF 全量验证仍未做。
+- 旧版 `/firewall/rules`、`/rate_limits` API 返回 403（Token 权限不足），但 Rulesets API 已显示对应规则集为空；不据此宣称 WAF 全量通过。
+
+## 回滚资产完整性（只读检查，未执行回滚）
+
+- hk2 旧 Rust 二进制可执行（`v2node-rust 0.2.0`）。
+- Xray 备份配置复制为 `.json` 后 `xray run -test` 通过；原文件无扩展名导致 Xray 无法识别格式，演练时需以 `.json` 传入。
+- cloudflared 备份 YAML 可解析，ingress 2 条。
+- 面板 Node10/11–19 JSON 备份可解析；ClientController 备份 `php -l` 通过。
+- 实际生产回退演练仍未执行，需要维护窗口。
 
 ## 未处理/待确认
 
