@@ -71,6 +71,7 @@ Xray 的 `trustedXForwardedFor` 只检查标记头是否存在，然后读取 `X
 - Node10（hk2，旧 glibc）使用 `x86_64-unknown-linux-musl` 静态 release 复跑 TLS-H2 fallback E2E 全绿；撤销活动连接 2.3s。gnu release 在 Node10 会因 `GLIBC_2.32/2.33/2.34 not found` 无法启动。
 - Mihomo 1.19.33（Clash Verge 内核）经 stream-up + VLESS Encryption 连接 fallback：HTTP 200、200003B，Rust 收到并上报测试 IP，未上报回环地址。
 - 真实 Cloudflare 边缘（临时命名 Tunnel + H2 回源 + stream-up + 临时 DNS）：Xray 客户端请求成功，Rust 上报真实公网 IP，无回环地址；无 Transform Rule 时，客户端伪造 `X-Forwarded-For: 198.51.100.9` 被 Xray 信任并上报，确认规则是生产必需项。临时 Tunnel、CNAME 与本地 Token 副本均已清理。
+- 真实 CF 大流量：50MiB 下载/上传 12s/9s；95MiB（约 100MB 十进制）下载/上传 24s/19s，均成功。100MiB（104,857,600B）下载被截断，说明实际边界接近 100MB；生产大请求体需按此限制设计并继续做 30 分钟长稳。
 - Xray 配置 `xray run -test` 通过；`clients: []`、`decryption: none`、`fallbacks`、`sockopt.trustedXForwardedFor`、stream-up + TLS ALPN h2 均正确生成。
 - 单测覆盖 PROXY v2 IPv4 解析、非法签名/命令拒绝、回环源地址拒绝、同 IP 活跃连接放行。
 

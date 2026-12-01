@@ -19,6 +19,7 @@ CF_EDGE_IP=${CF_EDGE_IP:-}
 SPOOF_XFF=${SPOOF_XFF:-}
 SKIP_DNS_WAIT=${SKIP_DNS_WAIT:-0}
 APPLY_RULE=${APPLY_RULE:-0}
+SOAK_MB=${SOAK_MB:-0}
 CF_ZONE_NAME=${CF_ZONE_NAME:-}
 CF_RULE_TOOL=${CF_RULE_TOOL:-$SCRIPT_DIR/../script/cloudflare_transform_rule.py}
 EXPECT=${EXPECT:-real}
@@ -262,6 +263,25 @@ print("CF_REAL_IP_ASSERT_OK", expect, "reported_count", len(ips))
 PY
 
 echo "CF_FALLBACK_E2E_PASS host=$CF_HOST expect=$EXPECT spoof=${SPOOF_XFF:-none}"
+
+if [ "$SOAK_MB" -gt 0 ] 2>/dev/null; then
+  bytes=$((SOAK_MB * 1024 * 1024))
+  head -c "$bytes" /dev/urandom > "$DIR/upload.bin"
+  start=$(date +%s)
+  curl -sS --max-time 600 --socks5-hostname "127.0.0.1:$SOCKS" \
+    "https://speed.cloudflare.com/__down?bytes=$bytes" -o "$DIR/download.bin" \
+    || fail "soak download failed"
+  elapsed=$(( $(date +%s) - start ))
+  downloaded=$(wc -c < "$DIR/download.bin")
+  [ "$downloaded" -eq "$bytes" ] || fail "soak download size mismatch expected=$bytes actual=$downloaded"
+  echo "CF_SOAK_DOWNLOAD_OK mb=$SOAK_MB secs=$elapsed"
+  start=$(date +%s)
+  curl -sS --max-time 600 --socks5-hostname "127.0.0.1:$SOCKS" \
+    --data-binary "@$DIR/upload.bin" "https://speed.cloudflare.com/__up" -o "$DIR/upload.out" \
+    || fail "soak upload failed"
+  elapsed=$(( $(date +%s) - start ))
+  echo "CF_SOAK_UPLOAD_OK mb=$SOAK_MB secs=$elapsed"
+fi
 
 kill "$cf_pid" 2>/dev/null || true
 wait "$cf_pid" 2>/dev/null || true
