@@ -96,6 +96,7 @@
 - Cloudflare 命名 Tunnel 的 Access/WAF/Cache Bypass 未验收；Quick Tunnel 的负结果不代表命名 Tunnel。
 - Shadowrocket 兼容性未验证，按“暂缓/未验证”处理；MClash 仅实现 packet-up，stream-up 未实现，且未发布、非本轮门禁。
 - UDP 未支持，不能宣称 XHTTP 已完全替代 WS。
+- 真实 CF 链路空闲 300s 测试在约 126s 被上游取消（Rust/Xray connIdle 已设 1900s）；stream-up 暂不适合长时间完全空闲的会话，长连用户继续 WS。生产灰度前需要心跳方案或明确接受重连。
 
 ## 生产灰度门禁
 

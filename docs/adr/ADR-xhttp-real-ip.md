@@ -75,6 +75,13 @@ Xray 的 `trustedXForwardedFor` 只检查标记头是否存在，然后读取 `X
 - Xray 配置 `xray run -test` 通过；`clients: []`、`decryption: none`、`fallbacks`、`sockopt.trustedXForwardedFor`、stream-up + TLS ALPN h2 均正确生成。
 - 单测覆盖 PROXY v2 IPv4 解析、非法签名/命令拒绝、回环源地址拒绝、同 IP 活跃连接放行。
 
+## 已知限制：Cloudflare 空闲长连接
+
+- 在 Rust/Xray `connIdle` 均提高到 1900s 的测试栈上，经真实 CF Tunnel 的 stream-up 连接空闲 300s 失败：约 126s 时连接被上游取消（Xray 报 `INTERNAL_ERROR`/context canceled），客户端第二次收发失败。
+- 该结果说明当前 stream-up 不适合长时间完全空闲的会话（SSH、长连 WebSocket 等）；普通浏览类短连接/重连不受影响。
+- 生产选项：长空闲用户继续走 WS；或后续增加受控心跳/保活（需要主流客户端支持）并重跑 30 分钟空闲测试。该门槛未关闭前，XHTTP 生产灰度仍为 No-Go。
+- 本地回环 300s 空闲对照尚未单独执行；当前结论仅针对真实 Cloudflare 链路。
+
 ## 未决
 
 - Cloudflare Transform Rule 的临时/生产验证（含伪造 XFF 实测）尚未执行。

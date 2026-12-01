@@ -218,6 +218,8 @@ bash cloudflare_fallback_e2e.sh
 - `protocol: auto/quic/http2` 只是 cloudflared↔Cloudflare 隧道传输，不改变回源 HTTP 版本；H1 回源下切换 transport 不能解决 stream-up 的请求体流式问题。
 - HK/CF 全链路 packet-up vs stream-up 基准（Mihomo、H2 回源、Rust Bridge 记账）见 `docs/benchmark-results/2026-12-01-xhttp-cf-mode-comparison.md`。
 - MClash 仅实现 packet-up/TLS/h2；面板只向私有 MClash 通道下发 `mode=packet-up` 的 XHTTP 节点，不下发 stream-up。MClash 未发布、非本轮门禁，继续走 WS。
+- 真实 CF stream-up 空闲 300s 在约 126s 被上游取消（本地 Rust/Xray connIdle 已设 1900s）；长时间完全空闲的 SSH/长连 WebSocket 继续使用 WS，或等待心跳方案。普通浏览短连接不受影响。
+- 大请求体：95MiB（约 100MB）双向通过；100MiB（104,857,600B）下载被截断，按接近 100MB 限制设计。
 
 ## 验证
 
@@ -267,6 +269,7 @@ fallback 模式的客户端测试可由测试客户端注入 `X-Forwarded-For` �
 | fallback 模式全部连接失败 | 检查 Xray `fallbacks.dest` 是否指向 Rust `bridge.port`、`xver` 是否为 2、Rust 是否 `bridge.fallback=true`；缺 PROXY 头会被拒绝 |
 | 运行中切换 network/fallback 未生效 | 这是有意的安全限制：日志出现 `network or bridge.fallback change requires restarting v2node-rust`，重启服务后应用新配置 |
 | 加密用户 fallback 握手失败 | Xray 必须 `decryption: none`，由 Rust 解密；不要同时配置 `--decryption-file` |
+| 长连接空闲约 2 分钟后断开 | 真实 CF 边缘空闲取消；长空闲会话继续 WS，或等待受控心跳方案。不要误判为 Rust 鉴权失败 |
 | 加密用户被拒 | 检查 inbound `decryption` 与客户端 `encryption` 是否同一入口、同一参数；不得改 `none` 绕过 |
 
 ## 回滚

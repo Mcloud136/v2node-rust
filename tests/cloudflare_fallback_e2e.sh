@@ -20,6 +20,7 @@ SPOOF_XFF=${SPOOF_XFF:-}
 SKIP_DNS_WAIT=${SKIP_DNS_WAIT:-0}
 APPLY_RULE=${APPLY_RULE:-0}
 SOAK_MB=${SOAK_MB:-0}
+IDLE_SECS=${IDLE_SECS:-0}
 CF_ZONE_NAME=${CF_ZONE_NAME:-}
 CF_RULE_TOOL=${CF_RULE_TOOL:-$SCRIPT_DIR/../script/cloudflare_transform_rule.py}
 EXPECT=${EXPECT:-real}
@@ -27,6 +28,7 @@ BRIDGE=29510
 XHTTP=29511
 SOCKS=29516
 HTTP_PORT=29515
+HOLD_PORT=29517
 PANEL=29590
 METRICS=29591
 
@@ -105,10 +107,10 @@ cat > "$DIR/state.json" <<EOF
 {"etag":"1","node":{"id":10,"listen_ip":"127.0.0.1","server_port":$XHTTP,"network":"xhttp","network_settings":{"path":"/xhttp","headers":{"Host":"$CF_HOST"},"bridge":{"port":$BRIDGE,"fallback":true}},"protocol":"vless","tls":0,"tls_settings":null,"flow":"","encryption":"mlkem768x25519plus","encryption_settings":{"mode":"native","rtt":"1rtt","ticket":"0s","server_padding":"","client_padding":"","private_key":"$rust_private","password":"$rust_public"},"trusted_x_forwarded_for":[],"base_config":{"push_interval":2,"pull_interval":2,"node_report_min_traffic":0,"device_online_min_traffic":0},"routes":[]},"users":{"users":[{"id":1,"uuid":"$UUID","speed_limit":0,"device_limit":0}]},"alive":{"alive":{}}}
 EOF
 cat > "$DIR/node.json" <<EOF
-{"Log":{"Level":"info","Output":"$DIR/node.log","Access":"none","Ansi":false},"Nodes":[{"ApiHost":"http://127.0.0.1:$PANEL","NodeID":10,"ApiKey":"test","Timeout":30,"RetryCount":1}],"PprofPort":0,"Runtime":{"ConfigWatchIntervalSecs":1,"PanelConnectTimeoutSecs":5,"PanelRequestTimeoutSecs":30,"PanelRetryCount":1,"PanelRetryBackoffMs":100,"DefaultPullIntervalSecs":2,"DefaultPushIntervalSecs":2,"WsHandshakeTimeoutSecs":4,"WsMaxHeaderBytes":8192,"WsEarlyDataMaxBytes":2048,"ConnectionIdleTimeoutSecs":120,"DrainTimeoutSecs":5,"TcpConnectTimeoutSecs":5,"UdpIdleTimeoutSecs":5,"RelayBufferSize":32768,"AllowPrivateTargets":true,"TlsHandshakeTimeoutSecs":4,"TlsMinVersion":"1.2","TlsMaxVersion":"1.3","TlsAlpn":["http/1.1"],"CertReloadIntervalSecs":5},"Acme":{"DirectoryUrl":"https://acme-staging-v02.api.letsencrypt.org/directory","Email":"","AccountDir":"$DIR/acme","Http01Bind":"127.0.0.1:0","RenewCheckIntervalSecs":86400}}
+{"Log":{"Level":"info","Output":"$DIR/node.log","Access":"none","Ansi":false},"Nodes":[{"ApiHost":"http://127.0.0.1:$PANEL","NodeID":10,"ApiKey":"test","Timeout":30,"RetryCount":1}],"PprofPort":0,"Runtime":{"ConfigWatchIntervalSecs":1,"PanelConnectTimeoutSecs":5,"PanelRequestTimeoutSecs":30,"PanelRetryCount":1,"PanelRetryBackoffMs":100,"DefaultPullIntervalSecs":2,"DefaultPushIntervalSecs":2,"WsHandshakeTimeoutSecs":4,"WsMaxHeaderBytes":8192,"WsEarlyDataMaxBytes":2048,"ConnectionIdleTimeoutSecs":1900,"DrainTimeoutSecs":5,"TcpConnectTimeoutSecs":5,"UdpIdleTimeoutSecs":5,"RelayBufferSize":32768,"AllowPrivateTargets":true,"TlsHandshakeTimeoutSecs":4,"TlsMinVersion":"1.2","TlsMaxVersion":"1.3","TlsAlpn":["http/1.1"],"CertReloadIntervalSecs":5},"Acme":{"DirectoryUrl":"https://acme-staging-v02.api.letsencrypt.org/directory","Email":"","AccountDir":"$DIR/acme","Http01Bind":"127.0.0.1:0","RenewCheckIntervalSecs":86400}}
 EOF
 cat > "$DIR/xray-server.json" <<EOF
-{"log":{"loglevel":"warning"},"inbounds":[{"tag":"xhttp-in","listen":"127.0.0.1","port":$XHTTP,"protocol":"vless","settings":{"clients":[],"decryption":"none","fallbacks":[{"dest":"127.0.0.1:$BRIDGE","xver":2}]},"streamSettings":{"network":"xhttp","security":"tls","tlsSettings":{"certificates":[{"certificateFile":"$DIR/cert.pem","keyFile":"$DIR/key.pem"}],"alpn":["h2"]},"sockopt":{"trustedXForwardedFor":["$CF_MARKER"]},"xhttpSettings":{"path":"/xhttp","mode":"stream-up"}}}],"outbounds":[{"protocol":"freedom"}]}
+{"log":{"loglevel":"warning"},"policy":{"levels":{"0":{"connIdle":1900}}},"inbounds":[{"tag":"xhttp-in","listen":"127.0.0.1","port":$XHTTP,"protocol":"vless","settings":{"clients":[],"decryption":"none","fallbacks":[{"dest":"127.0.0.1:$BRIDGE","xver":2}]},"streamSettings":{"network":"xhttp","security":"tls","tlsSettings":{"certificates":[{"certificateFile":"$DIR/cert.pem","keyFile":"$DIR/key.pem"}],"alpn":["h2"]},"sockopt":{"trustedXForwardedFor":["$CF_MARKER"]},"xhttpSettings":{"path":"/xhttp","mode":"stream-up"}}}],"outbounds":[{"protocol":"freedom"}]}
 EOF
 headers="\"$CF_MARKER\": \"1\""
 if [ -n "$SPOOF_XFF" ]; then
@@ -117,7 +119,7 @@ fi
 [ -n "$CF_EDGE_IP" ] || CF_EDGE_IP=$(dig @1.1.1.1 +short hk2.wxmuma.cc.cd 2>/dev/null | head -n 1)
 [ -n "$CF_EDGE_IP" ] || fail "could not determine Cloudflare edge IP"
 cat > "$DIR/xray-client.json" <<EOF
-{"log":{"loglevel":"debug"},"inbounds":[{"listen":"127.0.0.1","port":$SOCKS,"protocol":"socks","settings":{"udp":false}}],"outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"$CF_EDGE_IP","port":443,"users":[{"id":"$UUID","encryption":"$client_encryption"}]}]},"streamSettings":{"network":"xhttp","security":"tls","tlsSettings":{"serverName":"$CF_HOST","alpn":["h2"]},"xhttpSettings":{"host":"$CF_HOST","path":"/xhttp","mode":"stream-up","headers":{$headers}}}}]}
+{"log":{"loglevel":"debug"},"policy":{"levels":{"0":{"connIdle":1900}}},"inbounds":[{"listen":"127.0.0.1","port":$SOCKS,"protocol":"socks","settings":{"udp":false}}],"outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"$CF_EDGE_IP","port":443,"users":[{"id":"$UUID","encryption":"$client_encryption"}]}]},"streamSettings":{"network":"xhttp","security":"tls","tlsSettings":{"serverName":"$CF_HOST","alpn":["h2"]},"xhttpSettings":{"host":"$CF_HOST","path":"/xhttp","mode":"stream-up","headers":{$headers}}}}]}
 EOF
 
 "$XRAY" run -test -c "$DIR/xray-server.json" >/dev/null || fail "xray server invalid"
@@ -130,6 +132,29 @@ for _ in $(seq 1 100); do
 done
 curl -s --max-time 1 "http://127.0.0.1:$PANEL/api/v2/server/config" >/dev/null 2>&1 || fail "mock panel did not start"
 python3 "$HTTP" "$HTTP_PORT" > "$DIR/http.out" 2>&1 & pids+=($!)
+python3 - "$HOLD_PORT" > "$DIR/hold-server.out" 2>&1 <<'PY' &
+import socket, sys, threading
+
+server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+server.bind(("127.0.0.1", int(sys.argv[1])))
+server.listen()
+
+def handle(client):
+    try:
+        client.recv(4)
+        client.sendall(b"pong")
+        client.settimeout(3600)
+        if client.recv(4):
+            client.sendall(b"pong2")
+    finally:
+        client.close()
+
+while True:
+    conn, _ = server.accept()
+    threading.Thread(target=handle, args=(conn,), daemon=True).start()
+PY
+pids+=($!)
 "$NODE" --config "$DIR/node.json" > "$DIR/node.out" 2>&1 & pids+=($!)
 for _ in $(seq 1 100); do
   grep -q "XHTTP bridge listener started" "$DIR/node.log" 2>/dev/null && break
@@ -263,6 +288,41 @@ print("CF_REAL_IP_ASSERT_OK", expect, "reported_count", len(ips))
 PY
 
 echo "CF_FALLBACK_E2E_PASS host=$CF_HOST expect=$EXPECT spoof=${SPOOF_XFF:-none}"
+
+if [ "$IDLE_SECS" -gt 0 ] 2>/dev/null; then
+  python3 - "$SOCKS" "$HOLD_PORT" "$IDLE_SECS" "$DIR/idle-result" > "$DIR/idle-client.out" 2>&1 <<'PY' &
+import socket, struct, sys, time
+
+socks_port, target_port, idle, result = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+try:
+    client = socket.create_connection(("127.0.0.1", socks_port), timeout=10)
+    client.sendall(b"\x05\x01\x00")
+    assert client.recv(2) == b"\x05\x00"
+    client.sendall(b"\x05\x01\x00\x01" + socket.inet_aton("127.0.0.1") + struct.pack(">H", target_port))
+    reply = client.recv(10)
+    assert reply[:2] == b"\x05\x00", reply
+    client.sendall(b"ping")
+    assert client.recv(4) == b"pong"
+    start = time.time()
+    time.sleep(idle)
+    client.settimeout(30)
+    client.sendall(b"ping")
+    assert client.recv(5) == b"pong2"
+    with open(result, "w", encoding="utf-8") as handle:
+        handle.write(f"OK {time.time() - start:.1f}")
+except Exception as error:
+    with open(result, "w", encoding="utf-8") as handle:
+        handle.write(f"FAIL {error}")
+PY
+  pids+=($!)
+  for _ in $(seq 1 $((IDLE_SECS + 60))); do
+    [ -f "$DIR/idle-result" ] && break
+    sleep 1
+  done
+  [ -f "$DIR/idle-result" ] || fail "idle connection result timeout"
+  grep -q '^OK ' "$DIR/idle-result" || fail "idle connection failed: $(cat "$DIR/idle-result")"
+  echo "CF_IDLE_OK secs=$IDLE_SECS $(cat "$DIR/idle-result")"
+fi
 
 if [ "$SOAK_MB" -gt 0 ] 2>/dev/null; then
   bytes=$((SOAK_MB * 1024 * 1024))
