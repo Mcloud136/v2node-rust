@@ -235,7 +235,8 @@ grep -q "VLESS encryption enabled" "$DIR/node.log" || fail "Rust encryption not 
 grep -q "XHTTP bridge listener started" "$DIR/node.log" || fail "Rust bridge listener not started"
 
 "$XRAY" run -c "$DIR/xray-server.json" > "$DIR/xray-server.out" 2>&1 &
-pids+=($!)
+xray_server_pid=$!
+pids+=($xray_server_pid)
 for _ in $(seq 1 60); do
   if python3 -c "import socket; socket.create_connection(('127.0.0.1', $XHTTP_PORT), 0.2).close()" 2>/dev/null; then
     break
@@ -283,6 +284,22 @@ if grep -q "127.0.0.1" "$DIR/reports.log"; then
   fail "loopback IP was reported as an online device"
 fi
 echo "XHTTP_REAL_IP_REPORT_OK"
+
+kill "$xray_server_pid" 2>/dev/null || true
+wait "$xray_server_pid" 2>/dev/null || true
+"$XRAY" run -c "$DIR/xray-server.json" > "$DIR/xray-server-restart.out" 2>&1 &
+xray_server_pid=$!
+pids+=($xray_server_pid)
+for _ in $(seq 1 100); do
+  python3 -c "import socket; socket.create_connection(('127.0.0.1', $XHTTP_PORT), 0.2).close()" 2>/dev/null && break
+  sleep 0.1
+done
+python3 -c "import socket; socket.create_connection(('127.0.0.1', $XHTTP_PORT), 0.2).close()" 2>/dev/null \
+  || fail "xray xhttp inbound did not restart"
+curl -s --max-time 30 --socks5-hostname "127.0.0.1:$SOCKS_A" "http://127.0.0.1:$HTTP_PORT/" -o "$DIR/get-restart.bin" \
+  || fail "GET after Xray restart failed"
+cmp -s "$DIR/expect-get" "$DIR/get-restart.bin" || fail "GET after Xray restart mismatch"
+echo "XHTTP_REAL_IP_XRAY_RESTART_OK"
 
 python3 - "$SOCKS_A" "$HOLD_PORT" "$DIR/hold-ready" "$DIR/hold-closed" > "$DIR/hold-client.out" 2>&1 <<'PY' &
 import socket, struct, sys, time
