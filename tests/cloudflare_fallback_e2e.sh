@@ -18,6 +18,9 @@ CF_ZONE_FILE=${CF_ZONE_FILE:-/tmp/cf-zone-test}
 CF_EDGE_IP=${CF_EDGE_IP:-}
 SPOOF_XFF=${SPOOF_XFF:-}
 SKIP_DNS_WAIT=${SKIP_DNS_WAIT:-0}
+APPLY_RULE=${APPLY_RULE:-0}
+CF_ZONE_NAME=${CF_ZONE_NAME:-}
+CF_RULE_TOOL=${CF_RULE_TOOL:-$SCRIPT_DIR/../script/cloudflare_transform_rule.py}
 EXPECT=${EXPECT:-real}
 BRIDGE=29510
 XHTTP=29511
@@ -30,6 +33,7 @@ pids=()
 cf_pid=""
 tunnel_created=0
 tunnel_stopped=0
+rule_applied=0
 cleanup() {
   local status=$?
   set +e
@@ -39,6 +43,12 @@ cleanup() {
   for pid in "${pids[@]:-}"; do
     wait "$pid" 2>/dev/null
   done
+  if [ "$rule_applied" = 1 ] && [ -f "$CF_RULE_TOOL" ] && [ -f "$CF_TOKEN_FILE" ]; then
+    CLOUDFLARE_API_TOKEN=$(cat "$CF_TOKEN_FILE") \
+      CF_ZONE_NAME="$CF_ZONE_NAME" CF_TEST_HOST="$CF_HOST" CF_TEST_PATH="/xhttp" \
+      CF_MARKER="$CF_MARKER" CF_RULE_STATE="$DIR/cf-rule-state.json" \
+      python3 "$CF_RULE_TOOL" cleanup >/dev/null 2>&1
+  fi
   if [ "$tunnel_created" = 1 ] && [ "$tunnel_stopped" = 0 ]; then
     cloudflared tunnel delete -f "$CF_TUNNEL" >/dev/null 2>&1
   fi
@@ -191,6 +201,17 @@ for _ in $(seq 1 120); do
 done
 grep -q "Registered tunnel connection" "$DIR/cloudflared.out" || fail "cloudflared did not register"
 sleep 8
+
+if [ "$APPLY_RULE" = 1 ]; then
+  [ -f "$CF_RULE_TOOL" ] || fail "rule tool missing: $CF_RULE_TOOL"
+  [ -n "$CF_ZONE_NAME" ] || fail "CF_ZONE_NAME is required when APPLY_RULE=1"
+  CLOUDFLARE_API_TOKEN=$(cat "$CF_TOKEN_FILE") \
+    CF_ZONE_NAME="$CF_ZONE_NAME" CF_TEST_HOST="$CF_HOST" CF_TEST_PATH="/xhttp" \
+    CF_MARKER="$CF_MARKER" CF_RULE_STATE="$DIR/cf-rule-state.json" \
+    python3 "$CF_RULE_TOOL" apply || fail "Transform Rule apply failed"
+  rule_applied=1
+  echo "CF_TRANSFORM_RULE_APPLIED"
+fi
 
 "$XRAY" run -c "$DIR/xray-client.json" > "$DIR/xray-client.out" 2>&1 & pids+=($!)
 for _ in $(seq 1 100); do

@@ -186,8 +186,18 @@ bash cloudflare_fallback_e2e.sh
 SPOOF_XFF=198.51.100.9 EXPECT=spoof ... bash cloudflare_fallback_e2e.sh
 
 # 规则生效后复跑：伪造 XFF 仍应报告真实 IP
-SPOOF_XFF=198.51.100.9 EXPECT=real ... bash cloudflare_fallback_e2e.sh
+CF_HOST=xhttp-rule-test.wxmuma.cc.cd \
+CF_MARKER=X-Wxmuma-Edge-<random> \
+CF_ZONE_NAME=wxmuma.cc.cd \
+APPLY_RULE=1 \
+CF_RULE_TOOL=/tmp/xhttp-fb-test/cloudflare_transform_rule.py \
+SPOOF_XFF=198.51.100.9 EXPECT=real \
+BIN=/tmp/xhttp-fb-test XRAY=/tmp/xhttp-fb-test/xray \
+bash cloudflare_fallback_e2e.sh
 ```
+
+- `APPLY_RULE=1` 要求 `CF_TOKEN_FILE` 同时具备 Zone DNS Edit 与 Transform Rules Edit；脚本退出时清理规则、Tunnel 与 DNS。
+- `CF_RULE_TOOL` 在 Node10 可指向 `/tmp/xhttp-fb-test/cloudflare_transform_rule.py`。
 
 - 脚本用 Cloudflare 边缘 IP + SNI/Host 连接，绕开本机 DNS 传播延迟；CNAME 仍由 API 创建并清理。
 - 需要 `/tmp/cf-token-test`（Zone DNS Edit）与 `/tmp/cf-zone-test`；测试后删除。
