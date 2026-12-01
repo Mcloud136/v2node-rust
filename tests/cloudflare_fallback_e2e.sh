@@ -21,6 +21,9 @@ SKIP_DNS_WAIT=${SKIP_DNS_WAIT:-0}
 APPLY_RULE=${APPLY_RULE:-0}
 SOAK_MB=${SOAK_MB:-0}
 IDLE_SECS=${IDLE_SECS:-0}
+CLIENT=${CLIENT:-xray}
+MIHOMO_WAIT=${MIHOMO_WAIT:-180}
+EXPECT_IP=${EXPECT_IP:-}
 CF_ZONE_NAME=${CF_ZONE_NAME:-}
 CF_RULE_TOOL=${CF_RULE_TOOL:-$SCRIPT_DIR/../script/cloudflare_transform_rule.py}
 EXPECT=${EXPECT:-real}
@@ -246,6 +249,43 @@ for _ in $(seq 1 100); do
 done
 python3 -c "import socket; socket.create_connection(('127.0.0.1',$SOCKS),0.2).close()" 2>/dev/null || fail "Xray client did not start"
 
+if [ "$CLIENT" = "mihomo" ]; then
+  mihomo_headers="        $CF_MARKER: \"1\""
+  if [ -n "$SPOOF_XFF" ]; then
+    mihomo_headers="$mihomo_headers"$'\n'"        X-Forwarded-For: \"$SPOOF_XFF\""
+  fi
+  cat > "$DIR/mihomo.yaml" <<EOF
+mixed-port: 28883
+allow-lan: false
+mode: rule
+log-level: info
+proxies:
+  - name: cf-fallback
+    type: vless
+    server: $CF_EDGE_IP
+    port: 443
+    uuid: $UUID
+    network: xhttp
+    tls: true
+    servername: $CF_HOST
+    udp: false
+    encryption: $client_encryption
+    xhttp-opts:
+      path: /xhttp
+      mode: stream-up
+      host: $CF_HOST
+      headers:
+$mihomo_headers
+rules:
+  - MATCH,cf-fallback
+EOF
+  echo "MIHOMO_READY config=$DIR/mihomo.yaml done=$DIR/client-done"
+  for _ in $(seq 1 "$MIHOMO_WAIT"); do
+    [ -f "$DIR/client-done" ] && break
+    sleep 1
+  done
+  [ -f "$DIR/client-done" ] || fail "Mihomo client did not signal completion"
+else
 python3 -c "open('$DIR/expect','wb').write(b'x'*200000+b'END')"
 ok=0
 for attempt in 1 2 3 4 5; do
@@ -259,9 +299,10 @@ for attempt in 1 2 3 4 5; do
 done
 [ "$ok" = 1 ] || fail "GET through Cloudflare failed http=$(cat "$DIR/curl-code" 2>/dev/null) err=$(tail -n 5 "$DIR/curl.err" 2>/dev/null)"
 cmp -s "$DIR/expect" "$DIR/get.bin" || fail "GET body mismatch"
+fi
 sleep 5
 
-real_ip=$(curl -sS --max-time 15 https://www.cloudflare.com/cdn-cgi/trace | sed -n 's/^ip=//p' | head -n 1)
+real_ip=${EXPECT_IP:-$(curl -sS --max-time 15 https://www.cloudflare.com/cdn-cgi/trace | sed -n 's/^ip=//p' | head -n 1)}
 [ -n "$real_ip" ] || fail "could not determine real client IP"
 python3 - "$DIR/reports.log" "$EXPECT" "$real_ip" "${SPOOF_XFF:-}" <<'PY'
 import json
