@@ -18,6 +18,7 @@ BRANCH=${V2NODE_RUST_BRANCH:-main}
 SKIP_SERVICE=${V2NODE_RUST_SKIP_SERVICE:-0}
 WITH_XRAY=0
 WITH_CLOUDFLARED=0
+WITH_GATEWAY=0
 XRAY_VERSION="26.11.9"
 XRAY_SHA256_AMD64="b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82"
 CLOUDFLARED_VERSION="2026.11.2"
@@ -40,6 +41,7 @@ usage() {
   --skip-service      只安装二进制/配置，不修改 systemd/OpenRC
   --with-xray         安装固定版本 Xray $XRAY_VERSION（amd64）与 xray-xhttp.service
   --with-cloudflared  安装固定版本 cloudflared $CLOUDFLARED_VERSION（amd64）与 cloudflared-xhttp.service
+  --with-gateway      同时安装 xhttp_gateway 本地 H2 元数据网关二进制
   -h, --help          显示帮助
 
 说明:
@@ -470,6 +472,7 @@ while [ $# -gt 0 ]; do
         --skip-service) SKIP_SERVICE=1; shift ;;
         --with-xray) WITH_XRAY=1; shift ;;
         --with-cloudflared) WITH_CLOUDFLARED=1; shift ;;
+        --with-gateway) WITH_GATEWAY=1; shift ;;
         -h|--help) usage; exit 0 ;;
         --*) die "未知参数：$1" ;;
         *)
@@ -590,6 +593,15 @@ for helper in gen_x25519 vless_probe; do
     fi
 done
 
+if [ "$WITH_GATEWAY" = "1" ]; then
+    if [ -f "$SRC_DIR/xhttp_gateway" ]; then
+        cp -f "$SRC_DIR/xhttp_gateway" "$INSTALL_DIR/xhttp_gateway" || die "写入 xhttp_gateway 失败"
+        chmod 755 "$INSTALL_DIR/xhttp_gateway"
+    else
+        warn "发布包中未包含 xhttp_gateway；请使用同时构建网关的 release 产物"
+    fi
+fi
+
 CONFIG_READY=0
 if [ -f "$CONFIG_FILE" ]; then
     chmod 600 "$CONFIG_FILE" 2>/dev/null || true
@@ -644,4 +656,5 @@ echo "  服务：$SERVICE_NAME"
 echo "  管理脚本：$MANAGER_PATH"
 [ "$WITH_XRAY" = "1" ] && echo "  Xray：/usr/local/bin/xray + xray-xhttp.service（配置 /etc/xray/config.json）"
 [ "$WITH_CLOUDFLARED" = "1" ] && echo "  cloudflared：/usr/local/bin/cloudflared + cloudflared-xhttp.service（配置 /etc/cloudflared/config.yml）"
+[ "$WITH_GATEWAY" = "1" ] && echo "  gateway：$INSTALL_DIR/xhttp_gateway（需按 runbook 配置 systemd unit）"
 echo "------------------------------------------"

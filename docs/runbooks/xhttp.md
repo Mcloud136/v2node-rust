@@ -31,10 +31,10 @@
 
 ```bash
 bash install.sh --api-host https://panel.example/ --node-id 10 --api-key <key> \
-  --with-xray --with-cloudflared
+  --with-xray --with-cloudflared --with-gateway
 ```
 
-unit 只有在对应配置存在且 Xray `run -test` 通过时才自动启动；否则只安装并告警。
+unit 只有在对应配置存在且 Xray `run -test` 通过时才自动启动；否则只安装并告警。`--with-gateway` 安装 `xhttp_gateway` 二进制，unit 需按下方网关命令配置。
 
 Xray 回环配置可用脚本生成（默认 **stream-up + TLS/ALPN h2**；decryption 从文件读取，输出 0600，并在本机通过 `xray run -test`）：
 
