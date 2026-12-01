@@ -23,6 +23,7 @@
 - 监听：`127.0.0.1:10002`（Xray）、`127.0.0.1:10003`（网关）、`127.0.0.1:22010`（Rust Bridge）。
 - 网关 marker/证书：marker 0600、私钥 0600、CA 644；证书 CN `hk2.wxmuma.cc.cd`，到期 2027-12-01。
 - 真实 CF：HK-1 经 Cloudflare 出口 hk2/HKG；Clash Verge GUI 选择 HK-1 后 HTTP 成功，Rust 记账增长。
+- WS 生产回退：临时测试用户经生产面板“香港-1”WS 节点，用 Xray 26.11.9 客户端访问 `https://www.cloudflare.com/cdn-cgi/trace`，出口 `85.121.245.88/HKG`；测试用户和客户端配置已删除。说明 hk2 XHTTP 切换未影响 hk1 WS。
 - MClash 交接证据：HK-1..HK-10 全部 HTTP 200；95MiB（99,614,720B）上传 HTTP 200；ECH accepted；官方 Xray `noGRPCHeader=false` 成功、`true` 失败。
 - Cloudflare 只读设置：Zone 为 Free；`http2=on`、`http3=on`、`cache_level=aggressive`、`browser_cache_ttl=14400`、`security_level=medium`、`long_lived_grpc=off`（未修改）；API 未返回独立 `grpc` 字段，gRPC 开关状态仍需控制台/API 确认。`long_lived_grpc=off` 与 MClash 交接的“gRPC 开关保持开启”存在口径差异，但当前真实 MClash 链路 200/95MiB 已通过，暂不修改 Cloudflare。
 - 已知边界：Cloudflare 单请求约 100MB 上限；GET 125s 无字节读超时；长连接继续走 WS。
