@@ -263,6 +263,16 @@ fallback 模式的客户端测试可由测试客户端注入 `X-Forwarded-For` �
 | 长连接空闲约 2 分钟后断开 | 真实 CF 边缘空闲取消；长空闲会话继续 WS，或等待受控心跳方案。不要误判为 Rust 鉴权失败 |
 | 加密用户被拒 | 检查 inbound `decryption` 与客户端 `encryption` 是否同一入口、同一参数；不得改 `none` 绕过 |
 
+## 2026-12-01 hk2 / HK-* 生产灰度（临时）
+
+- 范围：面板 `Node10/HK-1` 及其子节点 `HK-2..HK-10` 切到 XHTTP stream-up；`香港-1..香港-10`（hk1）继续 WS。
+- hk2：新 `v2node-rust` 以 bridge/fallback 运行；`xray-xhttp` H2C 10002、`xhttp-gateway` 10003；cloudflared ingress 增加 `^/xhttp` -> `https://127.0.0.1:10003`（`http2Origin: true`、`originServerName: hk2.wxmuma.cc.cd`、`caPool: /etc/xray/origin-ca.crt`）。原 WS `^/cdn-api$` ingress 保留，但 hk2 当前无 WS listener；旧缓存中的 HK-2..10 WS 条目需刷新订阅。
+- TLS：临时使用本机 CA + cloudflared `caPool`（不是 `noTLSVerify`）；生产推广前必须换 Cloudflare Origin CA 或公共 CA。
+- 面板 Node10/子节点：`network=xhttp`、`path=/xhttp`、`mode=stream-up`、`bridge.port=22010`、`bridge.fallback=true`；从该节点移除 `capability`（XHTTP 不支持能力令牌）。
+- 生产面板只临时部署了 UA 门禁补丁（`ClientController`）；headers 白名单补丁尚未部署，生产 Clash 渲染当前不输出 `network_settings.headers`。
+- 实测：Clash Verge 2.5.10 GUI 选择 HK-1，经真实 CF 出口为 hk2/HKG，测试用户记账增长；2.4.3 UA 不下发 XHTTP。
+- 回滚备份：hk2 `/root/v2node-rust.bak-xhttp-20261201-1720`、`/root/cloudflared.config.yml.bak-xhttp-20261201-1720`、`/root/v2node-config.bak-xhttp-20261201-1720`；面板 `/root/node10-xhttp-bak-20261201-1720.json`、`/root/node11-19-xhttp-bak-20261201-1720.json`、`/root/ClientController.php.bak-xhttp-20261201-1730`。回滚需恢复面板节点行、cloudflared 配置和旧二进制，停止 `xray-xhttp`/`xhttp-gateway` 后重启 v2node-rust。
+
 ## 回滚
 
 1. 停止 XHTTP 下发或 `xray-xhttp`/`cloudflared-xhttp`；WS 服务不受影响。

@@ -1,6 +1,6 @@
 # ADR：VLESS WS → XHTTP 主传输迁移（v3.0）
 
-- 状态：Accepted（2026-12-01 选定 stream-up 主路线；服务端/客户端验证完成；生产灰度仍为 No-Go）
+- 状态：Accepted（2026-12-01 选定 stream-up 主路线；服务端/客户端验证完成；hk2/HK-* 单节点灰度已执行；完整生产灰度仍为 No-Go）
 - 日期：2026-12-01
 - 关联：`ADR-xhttp-poc.md`、`ADR-xhttp-identity-propagation.md`、`ADR-xhttp-real-ip.md`、`docs/runbooks/xhttp.md`、`docs/benchmark-results/2026-12-01-xhttp-cf-mode-comparison.md`、计划 `lucid-sea-carp.md`
 
@@ -88,6 +88,7 @@
 - 可信真实 IP（stream-up 回环 + 真实 CF E2E）：本地 H2 网关读取 CF-Connecting-IP、剥离伪造 XFF；fallback + `xver=2` 把 PROXY v2 源地址和完整 VLESS 流交给 Rust；真实 IP 上报、设备限制、同 IP 放行、失败关闭、加密与记账全部通过；临时 CF 资源已清理。
 - Cloudflare：四台生产 cloudflared 均为配置文件的 H1 明文回源；Quick Tunnel 会缓冲流式响应（SSE 8s 0 字节），不能用于 XHTTP 验收。
 - 命名 Tunnel + H2 回源：stream-up 经完整 CF 链路 HTTP 200/577B/约 2.1s；packet-up 约 1.8s；HK/CF 全链路 Mihomo stream-up 含加密、Rust 鉴权/记账可用。
+- 2026-12-01 hk2/HK-* 生产灰度：Node10/HK-1 及子节点 HK-2..HK-10 切到 XHTTP stream-up（hk1 的香港-1..10 保留 WS）；Clash Verge 2.5.10 GUI 实测 HK-1 出口 hk2/HKG、记账增长，2.4.3 UA 不下发 XHTTP。临时使用本机 CA + cloudflared `caPool`，headers 白名单补丁与完整面板发布尚未部署；详见 `docs/runbooks/xhttp.md`。
 
 ## 后果与未决
 
