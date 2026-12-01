@@ -76,7 +76,11 @@ async fn main() -> Result<()> {
     if !is_loopback_authority(&upstream) {
         bail!("gateway upstream must be loopback: {upstream}");
     }
+    let default_marker = args.marker.is_none() && args.marker_file.is_none();
     let marker = load_marker(args.marker, args.marker_file)?;
+    if default_marker {
+        warn!("using the default XHTTP marker; configure --marker-file in production");
+    }
     if is_reserved_marker(&marker) {
         bail!("gateway marker must not be a reserved or forwarding header: {marker}");
     }
