@@ -79,6 +79,7 @@ sudo bash script/render-xray-config.sh \
 - 面板按客户端能力下发 XHTTP：`mihomo/<version>` ≥ 1.19.23、`clash-verge/v<version>` ≥ 2.5.10（内置 Mihomo 1.19.33）或显式 `X-Mclash-Transport: xhttp`；旧版/未知客户端继续拿 WS，避免收到无法解析的节点。
 - 私有 MClash 通道当前只收 `mode=packet-up` 的 XHTTP；stream-up 节点不下发。
 - `bridge.port` 必须非零且只监听回环。
+- Node10（hk2）glibc 较旧，必须使用 `x86_64-unknown-linux-musl` 静态 release；gnu 构建会报 `GLIBC_2.32/2.33/2.34 not found`。
 - XHTTP 节点不启用能力令牌；能力令牌继续只用于 WS。
 - 加密/非加密用户必须落在不同 XHTTP inbound/path；`decryption: none` 不是兼容开关。
 - 同一 Xray inbound 内不要配置 Rust 不管理的静态用户；重启/对账以面板用户集为准。
