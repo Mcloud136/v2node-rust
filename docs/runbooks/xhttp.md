@@ -168,6 +168,30 @@ python3 script/cloudflare_transform_rule.py cleanup
 - `cleanup` 删除该规则；若规则集由本次创建且已空，则删除规则集。
 - 先准备测试主机与 Tunnel 指向测试栈，再执行 apply；真实伪造 XFF 测试通过后立即 cleanup。
 - 本地离线校验：`bash tests/cloudflare_rule_mock.sh`（不调用真实 API）。
+
+### 真实边缘 E2E（临时 Tunnel）
+
+`tests/cloudflare_fallback_e2e.sh` 在 Node10 测试栈上创建临时 Tunnel/CNAME、启动 TLS/H2 fallback，并用 Xray 客户端经 Cloudflare 发 stream-up 请求；退出时删除 Tunnel 与 DNS。
+
+```bash
+# Node10 测试栈：/tmp/xhttp-fb-test（musl release + Xray + mock）
+cd /tmp/xhttp-fb-test
+CF_HOST=xhttp-rule-test.wxmuma.cc.cd \
+CF_MARKER=X-Wxmuma-Edge-<random> \
+SKIP_DNS_WAIT=1 EXPECT=real \
+BIN=/tmp/xhttp-fb-test XRAY=/tmp/xhttp-fb-test/xray \
+bash cloudflare_fallback_e2e.sh
+
+# 无规则时的伪造 XFF 对照：应报告伪造地址（证明必须部署规则）
+SPOOF_XFF=198.51.100.9 EXPECT=spoof ... bash cloudflare_fallback_e2e.sh
+
+# 规则生效后复跑：伪造 XFF 仍应报告真实 IP
+SPOOF_XFF=198.51.100.9 EXPECT=real ... bash cloudflare_fallback_e2e.sh
+```
+
+- 脚本用 Cloudflare 边缘 IP + SNI/Host 连接，绕开本机 DNS 传播延迟；CNAME 仍由 API 创建并清理。
+- 需要 `/tmp/cf-token-test`（Zone DNS Edit）与 `/tmp/cf-zone-test`；测试后删除。
+- 当前 Node10 内嵌 Argo Token 只有 Tunnel/DNS 权限，不能读写 Transform Rules；规则测试需要单独的 Zone Transform Rules Token。
 - 不要在 XHTTP 切流时改动 WS ingress；回滚只需撤掉 XHTTP 规则。
 - **Quick Tunnel 不能用于验收**：其 Worker 会缓冲流式响应（最小 SSE 8s 0 字节），XHTTP packet-up/stream-up 客户端会超时。必须使用独立测试域名 + 命名 Tunnel。
 - Access/WAF/Cache Bypass 需在命名 Tunnel 上单独验证；不得为 stream-up 打开 gRPC 后仍宣称 Access 有效。
