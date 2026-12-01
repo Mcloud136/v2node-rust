@@ -235,6 +235,8 @@ LEVELS="100 1000 5000" bash tests/xhttp_fallback_scale.sh
 
 客户端验证至少覆盖：Clash Verge/Mihomo 的 stream-up（含 encryption）成功、错误 encryption 失败、TCP 上下行、撤销后新连接失败、已建立连接被关闭、WS 节点仍可用。MClash 暂不作为门禁；其只实现 packet-up。
 
+Clash Verge GUI 导入已实测（2026-12-01）：在 GUI 中导入本地测试订阅里的标准 XHTTP stream-up 节点后可直接选中并上网，客户端不需要配置网关、XFF 或 marker；经真实 CF 临时 Tunnel + hk2 fallback 链路验证通过，测试后临时 CF/节点资源已清理。
+
 网关对客户端透明：Clash Verge/Mihomo 只需导入含 XHTTP stream-up 节点的订阅，不需要配置网关、XFF 或 marker；普通客户端不带这些头也能通过（网关读取 CF-Connecting-IP）。旧版/未知客户端继续拿 WS。
 
 fallback 模式的客户端测试可由测试客户端注入 `X-Forwarded-For` 与 secret 标记头；生产不得由客户端注入，必须由 Cloudflare 规则覆盖。
