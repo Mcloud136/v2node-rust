@@ -41,7 +41,7 @@ usage() {
   --skip-service      只安装二进制/配置，不修改 systemd/OpenRC
   --with-xray         安装固定版本 Xray $XRAY_VERSION（amd64）与 xray-xhttp.service
   --with-cloudflared  安装固定版本 cloudflared $CLOUDFLARED_VERSION（amd64）与 cloudflared-xhttp.service
-  --with-gateway      同时安装 xhttp_gateway 本地 H2 元数据网关二进制
+  --with-gateway      安装 xhttp_gateway 二进制与 xhttp-gateway.service（证书/marker 就绪时启动）
   -h, --help          显示帮助
 
 说明:
@@ -394,6 +394,67 @@ install_xray_sidecar() {
     install_xray_unit
 }
 
+install_gateway_unit() {
+    local unit="$SYSTEMD_DIR/xhttp-gateway.service"
+    if [ "$SKIP_SERVICE" = "1" ]; then
+        log_skip "已跳过 xhttp-gateway.service 安装（--skip-service）"
+        return 0
+    fi
+    if [ ! -x "$INSTALL_DIR/xhttp_gateway" ]; then
+        warn "未找到 xhttp_gateway 二进制；跳过 xhttp-gateway.service"
+        return 0
+    fi
+    if [ "$RELEASE" = "alpine" ]; then
+        warn "网关二进制已安装；Alpine 未提供 xhttp-gateway unit，请使用 OpenRC 自行托管"
+        return 0
+    fi
+    local cert=/etc/xray/origin-chain.crt
+    [ -f "$cert" ] || cert=/etc/xray/origin.crt
+    local key=/etc/xray/origin.key
+    local marker=/etc/xray/gateway-marker
+    mkdir -p "$SYSTEMD_DIR"
+    if [ -f "$unit" ]; then
+        cp -a "$unit" "$unit.bak-$(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
+    fi
+    cat > "$unit" <<EOF
+[Unit]
+Description=XHTTP trusted metadata gateway
+After=network-online.target xray-xhttp.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=root
+Group=root
+Type=simple
+ExecStart=$INSTALL_DIR/xhttp_gateway --listen 127.0.0.1:10003 --upstream 127.0.0.1:10002 --cert $cert --key $key --marker-file $marker
+Restart=always
+RestartSec=3
+LimitNOFILE=1048576
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload
+    if [ ! -f "$cert" ] || [ ! -f "$key" ] || [ ! -f "$marker" ]; then
+        warn "未找到网关证书/私钥或 marker 文件；xhttp-gateway.service 已安装但未启动"
+        return 0
+    fi
+    if ! systemctl is-active --quiet xray-xhttp; then
+        warn "xray-xhttp 未运行；xhttp-gateway.service 已安装但未启动"
+        return 0
+    fi
+    systemctl enable xhttp-gateway >/dev/null 2>&1 || true
+    systemctl restart xhttp-gateway >/dev/null 2>&1 || systemctl start xhttp-gateway >/dev/null 2>&1 || true
+    sleep 1
+    if systemctl is-active --quiet xhttp-gateway; then
+        echo -e "${green}xhttp-gateway 已启动${plain}"
+    else
+        warn "xhttp-gateway 可能启动失败，请查看 systemctl status xhttp-gateway"
+    fi
+}
+
 install_cloudflared_unit() {
     local unit="$SYSTEMD_DIR/cloudflared-xhttp.service"
     if [ "$SKIP_SERVICE" = "1" ]; then
@@ -647,6 +708,9 @@ fi
 if [ "$WITH_CLOUDFLARED" = "1" ]; then
     install_cloudflared_sidecar
 fi
+if [ "$WITH_GATEWAY" = "1" ]; then
+    install_gateway_unit
+fi
 
 echo "------------------------------------------"
 echo -e "v2node-rust 安装完成：${green}${VERSION_TEXT}${plain} (${VERSION_LABEL})"
@@ -656,5 +720,5 @@ echo "  服务：$SERVICE_NAME"
 echo "  管理脚本：$MANAGER_PATH"
 [ "$WITH_XRAY" = "1" ] && echo "  Xray：/usr/local/bin/xray + xray-xhttp.service（配置 /etc/xray/config.json）"
 [ "$WITH_CLOUDFLARED" = "1" ] && echo "  cloudflared：/usr/local/bin/cloudflared + cloudflared-xhttp.service（配置 /etc/cloudflared/config.yml）"
-[ "$WITH_GATEWAY" = "1" ] && echo "  gateway：$INSTALL_DIR/xhttp_gateway（需按 runbook 配置 systemd unit）"
+[ "$WITH_GATEWAY" = "1" ] && echo "  gateway：$INSTALL_DIR/xhttp_gateway + xhttp-gateway.service（配置 /etc/xray 证书与 marker）"
 echo "------------------------------------------"
