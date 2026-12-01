@@ -284,10 +284,10 @@ if grep -q "127.0.0.1" "$DIR/reports.log"; then
 fi
 echo "XHTTP_REAL_IP_REPORT_OK"
 
-python3 - "$SOCKS_A" "$HOLD_PORT" "$DIR/hold-ready" > "$DIR/hold-client.out" 2>&1 <<'PY' &
+python3 - "$SOCKS_A" "$HOLD_PORT" "$DIR/hold-ready" "$DIR/hold-closed" > "$DIR/hold-client.out" 2>&1 <<'PY' &
 import socket, struct, sys, time
 
-socks_port, target_port, ready = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+socks_port, target_port, ready, closed = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], sys.argv[4]
 client = socket.create_connection(("127.0.0.1", socks_port), timeout=10)
 client.sendall(b"\x05\x01\x00")
 assert client.recv(2) == b"\x05\x00"
@@ -297,7 +297,17 @@ assert reply[:2] == b"\x05\x00", reply
 client.sendall(b"hold-open")
 assert client.recv(4) == b"pong"
 open(ready, "w").close()
-time.sleep(60)
+client.settimeout(20)
+start = time.time()
+try:
+    data = client.recv(1)
+except (socket.timeout, ConnectionResetError):
+    data = b""
+assert data == b"", data
+elapsed = time.time() - start
+with open(closed, "w", encoding="utf-8") as handle:
+    handle.write(str(int(time.time() * 1000)))
+print("ACTIVE_SESSION_CLOSED", round(elapsed, 2))
 PY
 pids+=($!)
 for _ in $(seq 1 100); do
@@ -334,6 +344,7 @@ if curl -s --max-time 8 --socks5-hostname "127.0.0.1:$SOCKS_NOMARK" "http://127.
 fi
 echo "XHTTP_REAL_IP_FAIL_CLOSED_OK"
 
+revoke_ms=$(date +%s%3N)
 python3 - "$DIR/state.json" <<'PY'
 import json, os, sys
 path = sys.argv[1]
@@ -345,7 +356,18 @@ with open(tmp, "w", encoding="utf-8") as handle:
     json.dump(data, handle, separators=(",", ":"))
 os.replace(tmp, path)
 PY
-sleep 4
+for _ in $(seq 1 200); do
+  [ -f "$DIR/hold-closed" ] && break
+  sleep 0.1
+done
+[ -f "$DIR/hold-closed" ] || fail "active session was not closed after user removal"
+grep -q "ACTIVE_SESSION_CLOSED" "$DIR/hold-client.out" || fail "active close was not observed"
+close_ms=$(cat "$DIR/hold-closed")
+close_delay=$((close_ms - revoke_ms))
+[ "$close_delay" -ge 0 ] || fail "invalid active close timestamp"
+[ "$close_delay" -lt 10000 ] || fail "active close too slow: ${close_delay}ms"
+echo "XHTTP_REAL_IP_ACTIVE_CLOSE_OK ${close_delay}ms"
+
 if curl -s --max-time 8 --socks5-hostname "127.0.0.1:$SOCKS_A" "http://127.0.0.1:$HTTP_PORT/" -o "$DIR/fail-revoked.bin"; then
   fail "revoked user was still accepted"
 fi
