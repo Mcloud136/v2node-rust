@@ -23,6 +23,16 @@
 - **XHTTP 主模式为 stream-up**：单个长连接上行 POST + 下行 GET，配合 TLS/H2 回源；理由见第 7 节。
 - `packet-up` 保留为实验/兼容模式，不作为新节点默认值。
 
+### 1.1 服务端架构选型（2026-12-01）
+
+生产 XHTTP 采用 **Xray transport-only fallback + 本机 xhttp_gateway**，不采用“Xray per-user outbound/routing + Xray API”方案：
+
+- Xray 使用 `clients: []`、`decryption: none`、fallback `xver=2`；Rust 保持唯一解密、认证、配额、设备数、撤销和计费权威。
+- 网关按**物理节点**部署，读取 Cloudflare 覆盖的 `CF-Connecting-IP`，剥离客户端 XFF/CF 头，写入可信 XFF + marker；Xray 只信任该 marker，fallback PROXY v2 把真实 IP 交给 Rust。
+- v2board 只负责控制面/订阅；网关、marker、证书和 Xray 都在节点本地，不进入面板或订阅。
+- 选择理由：保留设备数/在线 IP 语义；Xray 无用户同步/API 状态；per-user outbound 不会把真实源 IP 自动传给 Rust Bridge。
+- 外部“per-user Xray + Xray API”实施文档与审计表中的 A2/A3 等场景不适用于本模式；审计需按 fallback 重写，A4 采用网关证据。当前 HK 组为受控试运行，P0 缺口（Cloudflare 上传/空闲、Access/WAF、MClash stream-up 门禁、回滚演练）关闭前仍非 Production Ready。
+
 ### 2. 身份与记账
 
 - 每用户保留原 UUID；Xray inbound 使用稳定内部 email `user:<id>`。
