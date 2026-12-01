@@ -78,8 +78,8 @@ Xray 的 `trustedXForwardedFor` 只检查标记头是否存在，然后读取 `X
 ## 已知限制：Cloudflare 空闲长连接
 
 - 在 Rust/Xray `connIdle` 均提高到 1900s 的测试栈上，经真实 CF Tunnel 的 stream-up 连接空闲 300s 失败：约 126s 时连接被上游取消（Xray 报 `INTERNAL_ERROR`/context canceled），客户端第二次收发失败。
-- 该结果说明当前 stream-up 不适合长时间完全空闲的会话（SSH、长连 WebSocket 等）；普通浏览类短连接/重连不受影响。
-- 生产选项：长空闲用户继续走 WS；或后续增加受控心跳/保活（需要主流客户端支持）并重跑 30 分钟空闲测试。该门槛未关闭前，XHTTP 生产灰度仍为 No-Go。
+- **2026-12-01 用户决定：接受长空闲断线后自动重连。** XHTTP stream-up 定位为浏览/短连接主传输；SSH、长连 WebSocket 等不能自动恢复的会话继续走 WS。该限制不再作为生产灰度的独立阻断项，但必须在用户文档中明示。
+- 生产网络仍建议观察断线重连率；若后续需要 30 分钟完全空闲保活，再评估受控心跳。
 - 本地回环 300s 空闲对照尚未单独执行；当前结论仅针对真实 Cloudflare 链路。
 
 ## 未决

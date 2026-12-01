@@ -218,7 +218,7 @@ bash cloudflare_fallback_e2e.sh
 - `protocol: auto/quic/http2` 只是 cloudflared↔Cloudflare 隧道传输，不改变回源 HTTP 版本；H1 回源下切换 transport 不能解决 stream-up 的请求体流式问题。
 - HK/CF 全链路 packet-up vs stream-up 基准（Mihomo、H2 回源、Rust Bridge 记账）见 `docs/benchmark-results/2026-12-01-xhttp-cf-mode-comparison.md`。
 - MClash 仅实现 packet-up/TLS/h2；面板只向私有 MClash 通道下发 `mode=packet-up` 的 XHTTP 节点，不下发 stream-up。MClash 未发布、非本轮门禁，继续走 WS。
-- 真实 CF stream-up 空闲 300s 在约 126s 被上游取消（本地 Rust/Xray connIdle 已设 1900s）；长时间完全空闲的 SSH/长连 WebSocket 继续使用 WS，或等待心跳方案。普通浏览短连接不受影响。
+- 真实 CF stream-up 空闲 300s 在约 126s 被上游取消（本地 Rust/Xray connIdle 已设 1900s）；用户已接受自动重连。stream-up 定位浏览/短连接；SSH/长连 WebSocket 等不能自动恢复的会话继续 WS。用户文档必须明示该边界。
 - 大请求体：95MiB（约 100MB）双向通过；100MiB（104,857,600B）下载被截断，按接近 100MB 限制设计。
 
 ## 验证
