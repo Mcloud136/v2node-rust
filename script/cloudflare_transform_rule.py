@@ -17,6 +17,7 @@ ZONE_NAME = os.environ.get("CF_ZONE_NAME", "")
 TEST_HOST = os.environ.get("CF_TEST_HOST", "")
 PATH_PREFIX = os.environ.get("CF_TEST_PATH", "/xhttp")
 MARKER = os.environ.get("CF_MARKER", "")
+RULE_MODE = os.environ.get("CF_RULE_MODE", "remove_xff")
 STATE_PATH = os.environ.get("CF_RULE_STATE", "/tmp/wxmuma-cf-xhttp-rule.json")
 PHASE = "http_request_late_transform"
 REF = "wxmuma_xhttp_real_ip"
@@ -96,6 +97,10 @@ def find_ruleset(zone_id):
     status, payload = api("GET", f"/zones/{zone_id}/rulesets/phases/{PHASE}/entrypoint")
     if status == 404:
         return None
+    if status == 200 and not payload.get("success"):
+        errors = payload.get("errors") or []
+        if any(error.get("code") == 10003 for error in errors):
+            return None
     if status != 200 or not payload.get("success"):
         fail("Cloudflare ruleset lookup failed")
     return payload["result"]
@@ -106,20 +111,22 @@ def rule_expression():
 
 
 def build_rule():
+    headers = {MARKER: {"operation": "set", "value": "1"}}
+    if RULE_MODE == "remove_xff":
+        headers["X-Forwarded-For"] = {"operation": "remove"}
+    elif RULE_MODE == "custom_header":
+        headers["X-Wxmuma-Real-IP"] = {
+            "operation": "set",
+            "expression": "to_string(ip.src)",
+        }
+    else:
+        fail(f"unknown CF_RULE_MODE {RULE_MODE}")
     return {
         "ref": REF,
         "description": "wxmuma XHTTP trusted real-IP test",
         "expression": rule_expression(),
         "action": "rewrite",
-        "action_parameters": {
-            "headers": {
-                "X-Forwarded-For": {
-                    "operation": "set",
-                    "expression": "to_string(cf.connecting_ip)",
-                },
-                MARKER: {"operation": "set", "value": "1"},
-            }
-        },
+        "action_parameters": {"headers": headers},
     }
 
 
