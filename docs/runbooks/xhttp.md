@@ -6,13 +6,14 @@
 
 ```text
 客户端 --TLS/H2--> Cloudflare 边缘 --命名 Tunnel(QUIC)--> cloudflared
-  --TLS/H2 回源--> 127.0.0.1:<xhttp_port> Xray XHTTP inbound（按加密策略拆分，stream-up）
+  --TLS/H2 回源--> 127.0.0.1:<gateway_port> xhttp_gateway（读取 CF-Connecting-IP，重写 XFF）
+  --H2C--> 127.0.0.1:<xhttp_port> Xray XHTTP inbound（stream-up）
   --> Xray user:<id> --> 每用户 VLESS outbound（原 UUID + 节点加密）
   --> 127.0.0.1:<bridge_port> Rust VLESS Bridge（唯一鉴权/记账/限流/撤销）
   --> 目标网络
 ```
 
-- Xray、Bridge、API 只绑定回环；公网只暴露 Cloudflare。
+- Xray、网关、Bridge、API 只绑定回环；公网只暴露 Cloudflare。
 - WS 入口、订阅与能力令牌保持不变；不做自动切换。
 
 ## 组件与固定版本
@@ -22,8 +23,9 @@
 | Xray-core | 26.11.9 | `install.sh --with-xray`（SHA-256 校验，apt 包不保证） |
 | cloudflared | 2026.11.2 | `install.sh --with-cloudflared`（SHA-256 校验） |
 | v2node-rust | 当前发布版 | 原有安装流程 |
+| xhttp_gateway | 与 v2node-rust 同版本 | 同一 release 产物，独立 unit（仅 XHTTP 真实 IP 节点） |
 
-独立 unit：`xray-xhttp.service`、`cloudflared-xhttp.service`，不覆盖生产 `cloudflared.service`。三者均 `LimitCORE=0`。
+独立 unit：`xray-xhttp.service`、`cloudflared-xhttp.service`、`xhttp-gateway.service`，不覆盖生产 `cloudflared.service`。三者均 `LimitCORE=0`。
 
 安装示例：
 
@@ -43,17 +45,23 @@ sudo bash script/render-xray-config.sh \
   --decryption-file /etc/xray/decryption.txt \
   --out /etc/xray/config.json
 
-# 可信真实 IP（fallback，Rust 解密/鉴权；不再使用 decryption-file）
+# 可信真实 IP（网关模式：Xray H2C，网关终止 TLS）
 sudo bash script/render-xray-config.sh \
-  --xhttp-port 10002 --api-port 10085 --path /xhttp \
-  --bridge-port 22010 --trusted-xff-marker X-Wxmuma-Edge-<random> \
-  --tls-cert /etc/xray/origin.crt --tls-key /etc/xray/origin.key \
+  --xhttp-port 10002 --bridge-port 22010 --gateway \
+  --trusted-xff-marker X-Wxmuma-Edge-Trusted \
   --out /etc/xray/config.json
+
+# 网关（cloudflared 回源目标）
+/usr/local/v2node/xhttp_gateway \
+  --listen 127.0.0.1:10003 --upstream 127.0.0.1:10002 \
+  --cert /etc/xray/origin.crt --key /etc/xray/origin.key \
+  --marker X-Wxmuma-Edge-Trusted
 ```
 
 - 脚本默认 `--mode stream-up`；`--mode packet-up` 仅用于回环实验、兼容只实现 packet-up 的客户端或 H1 回源应急预案。
-- 经 Cloudflare 的 stream-up 必须提供 `--tls-cert/--tls-key`，脚本会生成 `security: tls` + `alpn: ["h2"]`；缺少 TLS 时只允许本地实验。
-- 可信真实 IP 模式追加 `--bridge-port <rust_bridge_port> --trusted-xff-marker <secret_header>`：脚本生成 `clients: []`、`decryption: none`、`fallbacks: [{dest, xver: 2}]` 与 `sockopt.trustedXForwardedFor`。该模式禁止同时使用 `--decryption-file`（Rust 负责解密）。
+- 网关模式 `--gateway --bridge-port ... --trusted-xff-marker X-Wxmuma-Edge-Trusted`：Xray 只监听 H2C；TLS 由 `xhttp_gateway` 终止，cloudflared 回源 `https://127.0.0.1:<gateway_port>`。
+- 非网关模式仍可提供 `--tls-cert/--tls-key` 让 Xray 直接终止 TLS；该模式没有可信真实 IP（只看到回环），仅用于兼容/实验。
+- 可信真实 IP 模式禁止同时使用 `--decryption-file`（Rust 负责解密）。
 - 脚本只生成单个加密策略的 inbound；默认模式的加密/非加密用户必须分别生成不同端口/path 的配置。
 - `decryption.txt` 是服务端密钥，权限必须是 0600，不能进日志/工单。
 - 脚本强制 XHTTP/API 仅监听 `127.0.0.1`。
@@ -93,10 +101,10 @@ sudo bash script/render-xray-config.sh \
     {"tag": "api", "listen": "127.0.0.1", "port": 22100, "protocol": "tunnel",
      "settings": {"rewriteAddress": "127.0.0.1"}},
     {"tag": "xhttp-in", "listen": "127.0.0.1", "port": 22011, "protocol": "vless",
-     "settings": {"clients": [], "decryption": "<server decryption>"},
-     "streamSettings": {"network": "xhttp", "security": "tls",
-       "tlsSettings": {"certificates": [{"certificateFile": "/etc/xray/origin.crt",
-         "keyFile": "/etc/xray/origin.key"}], "alpn": ["h2"]},
+     "settings": {"clients": [], "decryption": "none",
+       "fallbacks": [{"dest": "127.0.0.1:22010", "xver": 2}]},
+     "streamSettings": {"network": "xhttp", "security": "none",
+       "sockopt": {"trustedXForwardedFor": ["X-Wxmuma-Edge-Trusted"]},
        "xhttpSettings": {"path": "/xhttp", "mode": "stream-up"}}}
   ],
   "outbounds": [{"tag": "direct", "protocol": "freedom"}],
@@ -107,7 +115,7 @@ sudo bash script/render-xray-config.sh \
 ```
 
 - **必须有显式 API inbound 与 `inboundTag=api → outboundTag=api` 静态路由**；只写 `api.listen` 会让 `AddRule` 返回 `common: not enough information for making a decision`。
-- fallback 模式不使用 API：`settings` 为 `{"clients": [], "decryption": "none", "fallbacks": [{"dest": "127.0.0.1:<bridge_port>", "xver": 2}]}`，`streamSettings.sockopt.trustedXForwardedFor` 配置 secret 标记头；Rust 节点 `bridge.fallback=true`，不启动 Xray 用户同步。
+- fallback 模式不使用 API：`settings` 为 `{"clients": [], "decryption": "none", "fallbacks": [{"dest": "127.0.0.1:<bridge_port>", "xver": 2}]}`，`streamSettings.sockopt.trustedXForwardedFor` 配置网关写入的 marker；Rust 节点 `bridge.fallback=true`，不启动 Xray 用户同步。Xray 只监听 H2C，TLS 由 `xhttp_gateway` 终止。
 - 每用户 outbound/routing/inbound user 由 Rust gRPC 同步；不要手工维护成第二份用户表。
 - Xray 重启会清空 API 创建的对象；Rust 在下一轮 poll 以计数不一致检测并全量重放（5,000 用户约 16s）。
 - Xray 不配置 Stats/API 上报到面板。
@@ -124,94 +132,66 @@ ingress:
     service: http://127.0.0.1:10001
   - hostname: hk2.wxmuma.cc.cd
     path: ^/xhttp
-    service: https://127.0.0.1:<xhttp_port>
+    service: https://127.0.0.1:10003
     originRequest:
       http2Origin: true
       originServerName: hk2.wxmuma.cc.cd
   - service: http_status:404
 ```
 
-- Xray 侧 TLS 证书必须覆盖 `originServerName` 且被 cloudflared 信任（公共 CA，或安装 Cloudflare Origin CA 根）；不得用 `noTLSVerify` 上生产。
+- Xray/网关侧 TLS 证书必须覆盖 `originServerName` 且被 cloudflared 信任（公共 CA，或安装 Cloudflare Origin CA 根）；不得用 `noTLSVerify` 上生产。
 - 回源地址是 `127.0.0.1` 时，`originServerName` 决定 SNI/证书校验；缺失会 TLS 校验失败。
+- `service` 端口是 **gateway_port**（默认示例 10003），不是 Xray h2c 端口；Xray 只接受网关的 H2C。
 
-### 可信真实 IP 的 Cloudflare Transform Rule
+### 可信真实 IP：本地 H2 网关
 
-`bridge.fallback=true` 时，Xray 只信任带 secret 标记头的 `X-Forwarded-For`。必须在 Cloudflare 边缘（按 XHTTP 主机名/路径过滤）配置一条 Modify Request Header 规则：
+Cloudflare 不允许 Transform Rule 对 `X-Forwarded-For` 执行 `set`/`add`（API 20087），只 remove 也不会产生真实 IP；Worker 子请求中的 XFF 同样被剥离。因此生产采用本地 `xhttp_gateway`：
 
-- 过滤示例：`http.host eq "hk2.wxmuma.cc.cd" and starts_with(http.request.uri.path, "/xhttp")`，避免影响同域名的 WS 路径。
-- **Set** `X-Forwarded-For` = `cf.connecting_ip`（覆盖，不是追加）。
-- **Set** `<secret marker>` = `1`；标记头名与 `--trusted-xff-marker`、Xray `sockopt.trustedXForwardedFor` 完全一致。
-- 标记头名使用随机值（如 `X-Wxmuma-Edge-` + 16 hex），不写入订阅、日志或工单。
-
-行为：
-
-- 规则生效：客户端伪造的 XFF/标记被覆盖，Rust 收到 PROXY v2 真实 IP。
-- 规则缺失/未匹配：Xray 忽略 XFF，PROXY 源地址为 `127.0.0.1`，Rust 拒绝连接（失败关闭），不会绕过设备限制。
-- 标记泄露时按节点轮换，并同步更新 Cloudflare 规则与 Xray 配置。
-
-临时验证规则可用工具管理（Token 只通过环境变量提供，不写入仓库/日志）：
+- cloudflared 回源 `https://127.0.0.1:<gateway_port>`；网关终止 TLS/H2。
+- 网关读取 Cloudflare 覆盖写入的 `CF-Connecting-IP`，删除客户端 XFF/CF-Connecting-IP，重写可信 XFF 与 marker。
+- 网关以 H2C 转发到 Xray；Xray 只监听回环。
+- `CF-Connecting-IP` 缺失/非法/回环时网关返回 502，Rust 不会收到回环 PROXY 源。
 
 ```bash
-export CLOUDFLARE_API_TOKEN='<Zone Transform Rules Write + Zone Read>'
-export CF_ZONE_NAME='wxmuma.cc.cd'
-export CF_TEST_HOST='xhttp-rule-test.wxmuma.cc.cd'
-export CF_TEST_PATH='/xhttp'
-export CF_MARKER='X-Wxmuma-Edge-<random>'
-export CF_RULE_STATE='/tmp/wxmuma-cf-xhttp-rule.json'
-
-python3 script/cloudflare_transform_rule.py apply
-python3 script/cloudflare_transform_rule.py show
-python3 script/cloudflare_transform_rule.py cleanup
+# 网关 unit 的核心命令
+ExecStart=/usr/local/v2node/xhttp_gateway \
+  --listen 127.0.0.1:10003 --upstream 127.0.0.1:10002 \
+  --cert /etc/xray/origin.crt --key /etc/xray/origin.key \
+  --marker X-Wxmuma-Edge-Trusted
 ```
 
-- `apply` 只追加/更新 `ref=wxmuma_xhttp_real_ip` 的规则，保留同 phase 其他规则；过滤到测试主机 + 路径。
-- `cleanup` 删除该规则；若规则集由本次创建且已空，则删除规则集。
-- 先准备测试主机与 Tunnel 指向测试栈，再执行 apply；真实伪造 XFF 测试通过后立即 cleanup。
-- 本地离线校验：`bash tests/cloudflare_rule_mock.sh`（不调用真实 API）。
+- 网关只监听回环；公网只暴露 Cloudflare。
+- Xray `sockopt.trustedXForwardedFor` 只信任网关 marker，客户端无法直接伪造。
+- `script/cloudflare_transform_rule.py` 仅作为 Cloudflare 头改写实验工具；XFF 不可写，不作为生产路径。
 
 ### 真实边缘 E2E（临时 Tunnel）
 
-`tests/cloudflare_fallback_e2e.sh` 在 Node10 测试栈上创建临时 Tunnel/CNAME、启动 TLS/H2 fallback，并用 Xray 客户端经 Cloudflare 发 stream-up 请求；退出时删除 Tunnel 与 DNS。
+`tests/cloudflare_fallback_e2e.sh` 在 Node10 测试栈上创建临时 Tunnel/CNAME、启动网关 + Xray H2C + Rust fallback，并用 Xray 客户端经 Cloudflare 发 stream-up 请求；退出时删除 Tunnel 与 DNS。
 
 ```bash
-# Node10 测试栈：/tmp/xhttp-fb-test（musl release + Xray + mock）
+# Node10 测试栈：/tmp/xhttp-fb-test（musl release + Xray + gateway + mock）
 cd /tmp/xhttp-fb-test
 CF_HOST=xhttp-rule-test.wxmuma.cc.cd \
-CF_MARKER=X-Wxmuma-Edge-<random> \
-SKIP_DNS_WAIT=1 EXPECT=real \
-BIN=/tmp/xhttp-fb-test XRAY=/tmp/xhttp-fb-test/xray \
-bash cloudflare_fallback_e2e.sh
-
-# 无规则时的伪造 XFF 对照：应报告伪造地址（证明必须部署规则）
-SPOOF_XFF=198.51.100.9 EXPECT=spoof ... bash cloudflare_fallback_e2e.sh
-
-# 规则生效后复跑：伪造 XFF 仍应报告真实 IP
-CF_HOST=xhttp-rule-test.wxmuma.cc.cd \
-CF_MARKER=X-Wxmuma-Edge-<random> \
-CF_ZONE_NAME=wxmuma.cc.cd \
-APPLY_RULE=1 \
-CF_RULE_TOOL=/tmp/xhttp-fb-test/cloudflare_transform_rule.py \
+CF_MARKER=unused \
+USE_GATEWAY=1 \
 SPOOF_XFF=198.51.100.9 EXPECT=real \
+SKIP_DNS_WAIT=1 \
+CF_DNS_TOKEN_FILE=/tmp/cf-dns-token CF_ZONE_FILE=/tmp/cf-zone-test \
 BIN=/tmp/xhttp-fb-test XRAY=/tmp/xhttp-fb-test/xray \
 bash cloudflare_fallback_e2e.sh
 ```
 
-- `APPLY_RULE=1` 要求 `CF_TOKEN_FILE` 同时具备 Zone DNS Edit 与 Transform Rules Edit；脚本退出时清理规则、Tunnel 与 DNS。
-- `CF_RULE_TOOL` 在 Node10 可指向 `/tmp/xhttp-fb-test/cloudflare_transform_rule.py`。
-- `cfat_` 前缀的新 Token 可能不支持 `/user/tokens/verify`（返回 401）；工具会回退到 Zone 查询。Token 必须属于拥有 `wxmuma.cc.cd` 的账户（`Wxmuma@qq.com's Account`），仅覆盖 `wxmuma.cn` 的 Token 无法用于该 Zone。
-- `CLIENT=mihomo` 时脚本只起测试栈/Tunnel，输出 `/mihomo.yaml` 与 done 文件路径，供本地 Mihomo 经 CF 连接；客户端完成后 `touch` done，脚本断言真实 IP 并清理。需传 `EXPECT_IP=<本地公网 IPv4>`。
-- 大流量：`SOAK_MB=50`（或 `95`）会在同一临时 Tunnel 上跑下载/上传；95MiB 通过，100MiB（104,857,600B）下载被截断，生产按接近 100MB 限制处理。
-
-- 脚本用 Cloudflare 边缘 IP + SNI/Host 连接，绕开本机 DNS 传播延迟；CNAME 仍由 API 创建并清理。
-- 需要 `/tmp/cf-token-test`（Zone DNS Edit）与 `/tmp/cf-zone-test`；测试后删除。
-- 当前 Node10 内嵌 Argo Token 只有 Tunnel/DNS 权限，不能读写 Transform Rules；规则测试需要单独的 Zone Transform Rules Token。
+- `USE_GATEWAY=1` 时 cloudflared 回源网关，Xray 只提供 H2C；客户端伪造的 XFF 被网关剥离，Rust 应只报告真实 IP。
+- 需要 `/tmp/cf-dns-token`（Zone DNS Edit）与 `/tmp/cf-zone-test`；测试后删除 Token 副本。
+- 本地回环网关校验：`bash tests/xhttp_gateway_e2e.sh`。
+- `script/cloudflare_transform_rule.py` 仅用于实验；Cloudflare 不允许写 XFF，不作为生产路径。
 - 不要在 XHTTP 切流时改动 WS ingress；回滚只需撤掉 XHTTP 规则。
 - **Quick Tunnel 不能用于验收**：其 Worker 会缓冲流式响应（最小 SSE 8s 0 字节），XHTTP packet-up/stream-up 客户端会超时。必须使用独立测试域名 + 命名 Tunnel。
 - Access/WAF/Cache Bypass 需在命名 Tunnel 上单独验证；不得为 stream-up 打开 gRPC 后仍宣称 Access 有效。
 
 ## 已知限制
 
-- 设备数：默认模式 Bridge 只看到 sidecar 回环地址，**不执行 IP 设备数限制，也不上报在线 IP**。`bridge.fallback=true` + Cloudflare 规则生效时，Rust 用 PROXY v2 真实 IP 恢复设备限制与在线 IP；标记缺失时拒绝回环来源。不得把 `127.0.0.1` 当作真实设备 IP。
+- 设备数：默认模式 Bridge 只看到 sidecar 回环地址，**不执行 IP 设备数限制，也不上报在线 IP**。`bridge.fallback=true` + 本地 H2 网关生效时，Rust 用 PROXY v2 真实 IP 恢复设备限制与在线 IP；网关缺失/非法 IP 时失败关闭。不得把 `127.0.0.1` 当作真实设备 IP。
 - UDP/XUDP、H3、XMUX 高级调优不进入首版；相关用户继续 WS。
 - Cloudflare 必须使用命名 Tunnel；Quick Tunnel 会缓冲流式响应，不能用于验收。
 - **主路线为 stream-up + H2 回源**。HK/CF 全链路 Mihomo 实测可用（加密、Rust 鉴权/记账），10MB 下载略低于 packet-up，5MB 上传与并发明显更优。生产四台目前仍是 H1 回源；切换必须按 path/节点独立进行。
@@ -226,10 +206,10 @@ bash cloudflare_fallback_e2e.sh
 ## 验证
 
 ```bash
-# 渲染配置（默认 stream-up + TLS/ALPN h2）
+# 渲染配置（默认 stream-up + TLS/ALPN h2；网关模式用 --gateway）
 sudo bash script/render-xray-config.sh \
-  --tls-cert /etc/xray/origin.crt --tls-key /etc/xray/origin.key \
-  --decryption-file /etc/xray/decryption.txt --out /etc/xray/config.json
+  --xhttp-port 10002 --bridge-port 22010 --gateway \
+  --trusted-xff-marker X-Wxmuma-Edge-Trusted --out /etc/xray/config.json
 
 # Xray 配置
 xray run -test -config /etc/xray/config.json

@@ -13,6 +13,7 @@ TLS_CERT=""
 TLS_KEY=""
 BRIDGE_PORT=""
 TRUSTED_XFF_MARKER=""
+GATEWAY=0
 
 usage() {
     cat <<EOF
@@ -35,9 +36,10 @@ http2Origin: true）。仅本地实验才可省略 --tls-cert/--tls-key 使用�
   --path PATH              XHTTP 路径（默认 $XHTTP_PATH）
   --mode MODE              stream-up（默认）或 packet-up（兼容/实验）
   --bridge-port PORT       启用 fallback 桥接；Xray 将 VLESS + PROXY v2 交给 Rust
-  --trusted-xff-marker N   fallback 模式信任的 secret 头名；缺失则忽略 X-Forwarded-For
-  --tls-cert FILE          TLS 证书（启用 H2 回源时必填）
-  --tls-key FILE           TLS 私钥（启用 H2 回源时必填）
+  --gateway                本地 H2 网关模式：Xray 只监听 H2C，TLS 由 xhttp_gateway 终止
+  --trusted-xff-marker N   fallback 模式信任的 marker；网关模式必填
+  --tls-cert FILE          TLS 证书（非 gateway 模式启用 H2 回源时必填）
+  --tls-key FILE           TLS 私钥（非 gateway 模式启用 H2 回源时必填）
   --decryption-file FILE   默认模式的服务端 decryption 串文件（不传则为 none）
   --out FILE               输出文件（默认 $OUTPUT，权限 0600）
   -h, --help               显示帮助
@@ -57,6 +59,7 @@ while [ $# -gt 0 ]; do
         --path) XHTTP_PATH=${2:-}; shift 2 ;;
         --mode) MODE=${2:-}; shift 2 ;;
         --bridge-port) BRIDGE_PORT=${2:-}; shift 2 ;;
+        --gateway) GATEWAY=1; shift ;;
         --trusted-xff-marker) TRUSTED_XFF_MARKER=${2:-}; shift 2 ;;
         --tls-cert) TLS_CERT=${2:-}; shift 2 ;;
         --tls-key) TLS_KEY=${2:-}; shift 2 ;;
@@ -98,8 +101,13 @@ if [ -n "$TLS_CERT" ] || [ -n "$TLS_KEY" ]; then
     [ -n "$TLS_CERT" ] && [ -n "$TLS_KEY" ] || die "TLS 证书与私钥必须同时提供"
     [ -f "$TLS_CERT" ] || die "TLS 证书不存在：$TLS_CERT"
     [ -f "$TLS_KEY" ] || die "TLS 私钥不存在：$TLS_KEY"
-elif [ "$MODE" = "stream-up" ]; then
+elif [ "$MODE" = "stream-up" ] && [ "$GATEWAY" != 1 ]; then
     echo "警告：stream-up 经 Cloudflare 需要 TLS/H2 回源；未提供 TLS 证书时仅用于本地实验" >&2
+fi
+if [ "$GATEWAY" = 1 ]; then
+    [ -n "$BRIDGE_PORT" ] || die "--gateway 必须与 --bridge-port 一起使用"
+    [ -z "$TLS_CERT" ] || die "--gateway 模式下 Xray 使用 H2C，TLS 由 xhttp_gateway 终止"
+    [ -n "$TRUSTED_XFF_MARKER" ] || die "--gateway 模式必须提供 --trusted-xff-marker"
 fi
 case "$XHTTP_PATH" in
     /*) ;;
@@ -136,7 +144,9 @@ if [ -n "$TRUSTED_XFF_MARKER" ]; then
 else
     sockopt_json=""
 fi
-if [ -n "$TLS_CERT" ]; then
+if [ "$GATEWAY" = 1 ]; then
+    security_json='"security": "none",'
+elif [ -n "$TLS_CERT" ]; then
     tls_cert_json=$(json_escape "$TLS_CERT")
     tls_key_json=$(json_escape "$TLS_KEY")
     security_json='"security": "tls", "tlsSettings": {"certificates": [{"certificateFile": "'"$tls_cert_json"'", "keyFile": "'"$tls_key_json"'"}], "alpn": ["h2"]},'
@@ -193,4 +203,6 @@ trap - EXIT
 echo "已生成：$OUTPUT（仅回环，权限 0600）"
 bridge_out=""
 [ -z "$BRIDGE_PORT" ] || bridge_out=" bridge=127.0.0.1:$BRIDGE_PORT mark=$TRUSTED_XFF_MARKER"
-echo "XHTTP=127.0.0.1:$XHTTP_PORT API=127.0.0.1:$API_PORT path=$XHTTP_PATH mode=$MODE tag=$INBOUND_TAG tls=$([ -n "$TLS_CERT" ] && echo h2 || echo none)$bridge_out"
+gateway_out=""
+[ "$GATEWAY" = 1 ] && gateway_out=" gateway=h2c"
+echo "XHTTP=127.0.0.1:$XHTTP_PORT API=127.0.0.1:$API_PORT path=$XHTTP_PATH mode=$MODE tag=$INBOUND_TAG tls=$([ -n "$TLS_CERT" ] && echo h2 || echo none)$bridge_out$gateway_out"

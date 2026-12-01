@@ -14,6 +14,8 @@ CF_HOST=${CF_HOST:?CF_HOST is required}
 CF_MARKER=${CF_MARKER:?CF_MARKER is required}
 CF_TUNNEL=${CF_TUNNEL:-wxmuma-xhttp-fb-$(date +%s)}
 CF_TOKEN_FILE=${CF_TOKEN_FILE:-/tmp/cf-token-test}
+CF_DNS_TOKEN_FILE=${CF_DNS_TOKEN_FILE:-$CF_TOKEN_FILE}
+CF_RULE_TOKEN_FILE=${CF_RULE_TOKEN_FILE:-$CF_TOKEN_FILE}
 CF_ZONE_FILE=${CF_ZONE_FILE:-/tmp/cf-zone-test}
 CF_EDGE_IP=${CF_EDGE_IP:-}
 SPOOF_XFF=${SPOOF_XFF:-}
@@ -23,6 +25,10 @@ SOAK_MB=${SOAK_MB:-0}
 IDLE_SECS=${IDLE_SECS:-0}
 CLIENT=${CLIENT:-xray}
 MIHOMO_WAIT=${MIHOMO_WAIT:-180}
+USE_GATEWAY=${USE_GATEWAY:-0}
+GATEWAY_PORT=${GATEWAY_PORT:-29512}
+GATEWAY_BIN=${GATEWAY_BIN:-$BIN/xhttp_gateway}
+GATEWAY_MARKER=${GATEWAY_MARKER:-X-Wxmuma-Edge-Trusted}
 EXPECT_IP=${EXPECT_IP:-}
 CF_ZONE_NAME=${CF_ZONE_NAME:-}
 CF_RULE_TOOL=${CF_RULE_TOOL:-$SCRIPT_DIR/../script/cloudflare_transform_rule.py}
@@ -49,8 +55,8 @@ cleanup() {
   for pid in "${pids[@]:-}"; do
     wait "$pid" 2>/dev/null
   done
-  if [ "$rule_applied" = 1 ] && [ -f "$CF_RULE_TOOL" ] && [ -f "$CF_TOKEN_FILE" ]; then
-    CLOUDFLARE_API_TOKEN=$(cat "$CF_TOKEN_FILE") \
+  if [ "$rule_applied" = 1 ] && [ -f "$CF_RULE_TOOL" ] && [ -f "$CF_RULE_TOKEN_FILE" ]; then
+    CLOUDFLARE_API_TOKEN=$(cat "$CF_RULE_TOKEN_FILE") \
       CF_ZONE_NAME="$CF_ZONE_NAME" CF_TEST_HOST="$CF_HOST" CF_TEST_PATH="/xhttp" \
       CF_MARKER="$CF_MARKER" CF_RULE_STATE="$DIR/cf-rule-state.json" \
       python3 "$CF_RULE_TOOL" cleanup >/dev/null 2>&1
@@ -58,8 +64,8 @@ cleanup() {
   if [ "$tunnel_created" = 1 ] && [ "$tunnel_stopped" = 0 ]; then
     cloudflared tunnel delete -f "$CF_TUNNEL" >/dev/null 2>&1
   fi
-  if [ -f "$CF_TOKEN_FILE" ] && [ -f "$CF_ZONE_FILE" ]; then
-    TOKEN=$(cat "$CF_TOKEN_FILE")
+  if [ -f "$CF_DNS_TOKEN_FILE" ] && [ -f "$CF_ZONE_FILE" ]; then
+    TOKEN=$(cat "$CF_DNS_TOKEN_FILE")
     ZONE=$(cat "$CF_ZONE_FILE")
     response=$(curl -sS --max-time 15 -H "Authorization: Bearer $TOKEN" \
       "https://api.cloudflare.com/client/v4/zones/$ZONE/dns_records?name=$CF_HOST" 2>/dev/null || true)
@@ -91,7 +97,10 @@ fail() {
   exit 1
 }
 
-[ -f "$CF_TOKEN_FILE" ] || fail "CF token file missing: $CF_TOKEN_FILE"
+[ -f "$CF_DNS_TOKEN_FILE" ] || fail "CF DNS token file missing: $CF_DNS_TOKEN_FILE"
+if [ "$APPLY_RULE" = 1 ]; then
+  [ -f "$CF_RULE_TOKEN_FILE" ] || fail "CF rule token file missing: $CF_RULE_TOKEN_FILE"
+fi
 [ -f "$CF_ZONE_FILE" ] || fail "CF zone file missing: $CF_ZONE_FILE"
 [ -f /root/.cloudflared/cert.pem ] || fail "cloudflared cert missing"
 command -v cloudflared >/dev/null || fail "cloudflared missing"
@@ -112,12 +121,27 @@ EOF
 cat > "$DIR/node.json" <<EOF
 {"Log":{"Level":"info","Output":"$DIR/node.log","Access":"none","Ansi":false},"Nodes":[{"ApiHost":"http://127.0.0.1:$PANEL","NodeID":10,"ApiKey":"test","Timeout":30,"RetryCount":1}],"PprofPort":0,"Runtime":{"ConfigWatchIntervalSecs":1,"PanelConnectTimeoutSecs":5,"PanelRequestTimeoutSecs":30,"PanelRetryCount":1,"PanelRetryBackoffMs":100,"DefaultPullIntervalSecs":2,"DefaultPushIntervalSecs":2,"WsHandshakeTimeoutSecs":4,"WsMaxHeaderBytes":8192,"WsEarlyDataMaxBytes":2048,"ConnectionIdleTimeoutSecs":1900,"DrainTimeoutSecs":5,"TcpConnectTimeoutSecs":5,"UdpIdleTimeoutSecs":5,"RelayBufferSize":32768,"AllowPrivateTargets":true,"TlsHandshakeTimeoutSecs":4,"TlsMinVersion":"1.2","TlsMaxVersion":"1.3","TlsAlpn":["http/1.1"],"CertReloadIntervalSecs":5},"Acme":{"DirectoryUrl":"https://acme-staging-v02.api.letsencrypt.org/directory","Email":"","AccountDir":"$DIR/acme","Http01Bind":"127.0.0.1:0","RenewCheckIntervalSecs":86400}}
 EOF
+if [ "$USE_GATEWAY" = 1 ]; then
+  [ -x "$GATEWAY_BIN" ] || fail "gateway binary missing: $GATEWAY_BIN"
+  server_security='"security":"none",'
+  server_marker="$GATEWAY_MARKER"
+  origin_service="https://127.0.0.1:$GATEWAY_PORT"
+else
+  server_security='"security":"tls","tlsSettings":{"certificates":[{"certificateFile":"'"$DIR/cert.pem"'","keyFile":"'"$DIR/key.pem"'"}],"alpn":["h2"]},'
+  server_marker="$CF_MARKER"
+  origin_service="https://127.0.0.1:$XHTTP"
+fi
 cat > "$DIR/xray-server.json" <<EOF
-{"log":{"loglevel":"warning"},"policy":{"levels":{"0":{"connIdle":1900}}},"inbounds":[{"tag":"xhttp-in","listen":"127.0.0.1","port":$XHTTP,"protocol":"vless","settings":{"clients":[],"decryption":"none","fallbacks":[{"dest":"127.0.0.1:$BRIDGE","xver":2}]},"streamSettings":{"network":"xhttp","security":"tls","tlsSettings":{"certificates":[{"certificateFile":"$DIR/cert.pem","keyFile":"$DIR/key.pem"}],"alpn":["h2"]},"sockopt":{"trustedXForwardedFor":["$CF_MARKER"]},"xhttpSettings":{"path":"/xhttp","mode":"stream-up"}}}],"outbounds":[{"protocol":"freedom"}]}
+{"log":{"loglevel":"warning"},"policy":{"levels":{"0":{"connIdle":1900}}},"inbounds":[{"tag":"xhttp-in","listen":"127.0.0.1","port":$XHTTP,"protocol":"vless","settings":{"clients":[],"decryption":"none","fallbacks":[{"dest":"127.0.0.1:$BRIDGE","xver":2}]},"streamSettings":{"network":"xhttp",$server_security"sockopt":{"trustedXForwardedFor":["$server_marker"]},"xhttpSettings":{"path":"/xhttp","mode":"stream-up"}}}],"outbounds":[{"protocol":"freedom"}]}
 EOF
-headers="\"$CF_MARKER\": \"1\""
-if [ -n "$SPOOF_XFF" ]; then
-  headers="$headers, \"X-Forwarded-For\": \"$SPOOF_XFF\""
+if [ "$USE_GATEWAY" = 1 ]; then
+  headers=""
+  [ -z "$SPOOF_XFF" ] || headers="\"X-Forwarded-For\": \"$SPOOF_XFF\""
+else
+  headers="\"$CF_MARKER\": \"1\""
+  if [ -n "$SPOOF_XFF" ]; then
+    headers="$headers, \"X-Forwarded-For\": \"$SPOOF_XFF\""
+  fi
 fi
 [ -n "$CF_EDGE_IP" ] || CF_EDGE_IP=$(dig @1.1.1.1 +short hk2.wxmuma.cc.cd 2>/dev/null | head -n 1)
 [ -n "$CF_EDGE_IP" ] || fail "could not determine Cloudflare edge IP"
@@ -171,6 +195,17 @@ for _ in $(seq 1 100); do
 done
 python3 -c "import socket; socket.create_connection(('127.0.0.1',$XHTTP),0.2).close()" 2>/dev/null || fail "Xray origin did not start"
 
+if [ "$USE_GATEWAY" = 1 ]; then
+  "$GATEWAY_BIN" --listen "127.0.0.1:$GATEWAY_PORT" --upstream "127.0.0.1:$XHTTP" \
+    --cert "$DIR/cert.pem" --key "$DIR/key.pem" --marker "$GATEWAY_MARKER" > "$DIR/gateway.out" 2>&1 & pids+=($!)
+  for _ in $(seq 1 100); do
+    python3 -c "import socket; socket.create_connection(('127.0.0.1',$GATEWAY_PORT),0.2).close()" 2>/dev/null && break
+    sleep 0.1
+  done
+  python3 -c "import socket; socket.create_connection(('127.0.0.1',$GATEWAY_PORT),0.2).close()" 2>/dev/null \
+    || fail "gateway did not start"
+fi
+
 cloudflared tunnel create --credentials-file "$DIR/creds.json" "$CF_TUNNEL" > "$DIR/tunnel-create.out" 2>&1 \
   || fail "tunnel create failed"
 tunnel_created=1
@@ -181,7 +216,7 @@ for item in json.load(sys.stdin):
         print(item.get("id",""))
         break' "$CF_TUNNEL")
 [ -n "$TUNNEL_ID" ] || fail "could not resolve tunnel id"
-TOKEN=$(cat "$CF_TOKEN_FILE")
+TOKEN=$(cat "$CF_DNS_TOKEN_FILE")
 ZONE=$(cat "$CF_ZONE_FILE")
 dns_body=$(python3 -c 'import json,sys
 print(json.dumps({"type":"CNAME","name":sys.argv[1],"content":sys.argv[2]+".cfargotunnel.com","proxied":True,"ttl":1}))' "$CF_HOST" "$TUNNEL_ID")
@@ -215,7 +250,7 @@ tunnel: $TUNNEL_ID
 credentials-file: $DIR/creds.json
 ingress:
   - hostname: $CF_HOST
-    service: https://127.0.0.1:$XHTTP
+    service: $origin_service
     originRequest:
       http2Origin: true
       noTLSVerify: true
@@ -234,7 +269,7 @@ sleep 8
 if [ "$APPLY_RULE" = 1 ]; then
   [ -f "$CF_RULE_TOOL" ] || fail "rule tool missing: $CF_RULE_TOOL"
   [ -n "$CF_ZONE_NAME" ] || fail "CF_ZONE_NAME is required when APPLY_RULE=1"
-  CLOUDFLARE_API_TOKEN=$(cat "$CF_TOKEN_FILE") \
+  CLOUDFLARE_API_TOKEN=$(cat "$CF_RULE_TOKEN_FILE") \
     CF_ZONE_NAME="$CF_ZONE_NAME" CF_TEST_HOST="$CF_HOST" CF_TEST_PATH="/xhttp" \
     CF_MARKER="$CF_MARKER" CF_RULE_STATE="$DIR/cf-rule-state.json" \
     python3 "$CF_RULE_TOOL" apply || fail "Transform Rule apply failed"
