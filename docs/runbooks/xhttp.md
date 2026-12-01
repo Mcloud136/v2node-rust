@@ -147,6 +147,26 @@ ingress:
 - 规则生效：客户端伪造的 XFF/标记被覆盖，Rust 收到 PROXY v2 真实 IP。
 - 规则缺失/未匹配：Xray 忽略 XFF，PROXY 源地址为 `127.0.0.1`，Rust 拒绝连接（失败关闭），不会绕过设备限制。
 - 标记泄露时按节点轮换，并同步更新 Cloudflare 规则与 Xray 配置。
+
+临时验证规则可用工具管理（Token 只通过环境变量提供，不写入仓库/日志）：
+
+```bash
+export CLOUDFLARE_API_TOKEN='<Zone Transform Rules Write + Zone Read>'
+export CF_ZONE_NAME='wxmuma.cc.cd'
+export CF_TEST_HOST='xhttp-rule-test.wxmuma.cc.cd'
+export CF_TEST_PATH='/xhttp'
+export CF_MARKER='X-Wxmuma-Edge-<random>'
+export CF_RULE_STATE='/tmp/wxmuma-cf-xhttp-rule.json'
+
+python3 script/cloudflare_transform_rule.py apply
+python3 script/cloudflare_transform_rule.py show
+python3 script/cloudflare_transform_rule.py cleanup
+```
+
+- `apply` 只追加/更新 `ref=wxmuma_xhttp_real_ip` 的规则，保留同 phase 其他规则；过滤到测试主机 + 路径。
+- `cleanup` 删除该规则；若规则集由本次创建且已空，则删除规则集。
+- 先准备测试主机与 Tunnel 指向测试栈，再执行 apply；真实伪造 XFF 测试通过后立即 cleanup。
+- 本地离线校验：`bash tests/cloudflare_rule_mock.sh`（不调用真实 API）。
 - 不要在 XHTTP 切流时改动 WS ingress；回滚只需撤掉 XHTTP 规则。
 - **Quick Tunnel 不能用于验收**：其 Worker 会缓冲流式响应（最小 SSE 8s 0 字节），XHTTP packet-up/stream-up 客户端会超时。必须使用独立测试域名 + 命名 Tunnel。
 - Access/WAF/Cache Bypass 需在命名 Tunnel 上单独验证；不得为 stream-up 打开 gRPC 后仍宣称 Access 有效。
