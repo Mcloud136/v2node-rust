@@ -106,5 +106,7 @@ assert real in ips, ips
 assert spoof not in ips, ips
 print("XHTTP_GATEWAY_REAL_IP_OK")
 PY
-grep -q "CF-Connecting-IP" "$DIR/gateway.out" 2>/dev/null && fail "gateway logged a secret header"
+grep -Fqi "$MARKER" "$DIR/gateway.out" 2>/dev/null && fail "gateway logged the marker header"
+grep -Fq "$SPOOF_IP" "$DIR/gateway.out" 2>/dev/null && fail "gateway logged a spoofed XFF value"
+grep -q "gateway TLS handshake failed" "$DIR/gateway.out" 2>/dev/null && fail "gateway logged a readiness-probe TLS failure"
 echo "XHTTP_GATEWAY_PASS dir=$DIR"

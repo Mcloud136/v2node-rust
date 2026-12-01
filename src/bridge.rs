@@ -22,6 +22,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info};
+use v2node_rust::public_ip::is_public_client_ip;
 
 use crate::{
     panel::NodeInfo,
@@ -110,7 +111,7 @@ impl BridgeListener {
                             let mut stream = stream;
                             let (client_ip, report_online) = if fallback {
                                 match read_proxy_v2(&mut stream).await {
-                                    Ok(ip) if is_client_ip(ip) => (ip, true),
+                                    Ok(ip) if is_public_client_ip(ip) => (ip, true),
                                     Ok(ip) => {
                                         debug!(ip = %ip, "XHTTP bridge rejected untrusted PROXY source");
                                         return;
@@ -153,13 +154,6 @@ impl BridgeListener {
 
     pub async fn wait(self) {
         let _ = self.join.await;
-    }
-}
-
-fn is_client_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => !(ip.is_loopback() || ip.is_unspecified() || ip.is_multicast()),
-        IpAddr::V6(ip) => !(ip.is_loopback() || ip.is_unspecified() || ip.is_multicast()),
     }
 }
 
@@ -294,11 +288,13 @@ mod tests {
     }
 
     #[test]
-    fn rejects_loopback_and_unspecified_client_ips() {
-        assert!(!is_client_ip("127.0.0.1".parse().unwrap()));
-        assert!(!is_client_ip("::1".parse().unwrap()));
-        assert!(!is_client_ip("0.0.0.0".parse().unwrap()));
-        assert!(is_client_ip("203.0.113.7".parse().unwrap()));
-        assert!(is_client_ip("2001:db8::1".parse().unwrap()));
+    fn rejects_non_public_client_ips() {
+        assert!(!is_public_client_ip("127.0.0.1".parse().unwrap()));
+        assert!(!is_public_client_ip("::1".parse().unwrap()));
+        assert!(!is_public_client_ip("0.0.0.0".parse().unwrap()));
+        assert!(!is_public_client_ip("::ffff:127.0.0.1".parse().unwrap()));
+        assert!(!is_public_client_ip("10.0.0.1".parse().unwrap()));
+        assert!(is_public_client_ip("203.0.113.7".parse().unwrap()));
+        assert!(is_public_client_ip("2001:db8::1".parse().unwrap()));
     }
 }

@@ -7,9 +7,11 @@
 
 use std::{
     error::Error,
+    io::ErrorKind,
     net::{IpAddr, SocketAddr},
     path::PathBuf,
     sync::Arc,
+    time::Duration,
 };
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -25,7 +27,8 @@ use hyper_util::{
 use rustls::ServerConfig;
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
+use v2node_rust::public_ip::is_public_client_ip;
 
 type BoxError = Box<dyn Error + Send + Sync>;
 type ProxyBody = BoxBody<Bytes, BoxError>;
@@ -46,9 +49,14 @@ struct Args {
     #[arg(long)]
     key: PathBuf,
     /// Header name Xray uses as its trusted-XFF marker.
-    #[arg(long, default_value = "X-Wxmuma-Edge-Trusted")]
-    marker: String,
+    #[arg(long, conflicts_with = "marker_file")]
+    marker: Option<String>,
+    /// File containing the trusted-XFF marker header name (recommended; 0600).
+    #[arg(long)]
+    marker_file: Option<PathBuf>,
 }
+
+const DEFAULT_MARKER: &str = "X-Wxmuma-Edge-Trusted";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -65,17 +73,23 @@ async fn main() -> Result<()> {
         .upstream
         .parse()
         .with_context(|| format!("invalid upstream authority {:?}", args.upstream))?;
-    let marker = HeaderName::from_bytes(args.marker.as_bytes())
-        .with_context(|| format!("invalid marker header {:?}", args.marker))?;
+    if !is_loopback_authority(&upstream) {
+        bail!("gateway upstream must be loopback: {upstream}");
+    }
+    let marker = load_marker(args.marker, args.marker_file)?;
+    if is_reserved_marker(&marker) {
+        bail!("gateway marker must not be a reserved or forwarding header: {marker}");
+    }
     let tls = Arc::new(load_tls(&args.cert, &args.key)?);
     let acceptor = TlsAcceptor::from(tls);
     let listener = TcpListener::bind(args.listen)
         .await
         .with_context(|| format!("bind gateway {}", args.listen))?;
-    info!(listen = %args.listen, upstream = %upstream, marker = %marker, "XHTTP metadata gateway started");
+    info!(listen = %args.listen, upstream = %upstream, "XHTTP metadata gateway started");
 
     let mut connector = HttpConnector::new();
     connector.enforce_http(false);
+    connector.set_connect_timeout(Some(Duration::from_secs(5)));
     let client: Client<HttpConnector, ProxyBody> = Client::builder(TokioExecutor::new())
         .http2_only(true)
         .build(connector);
@@ -94,7 +108,7 @@ async fn main() -> Result<()> {
             let tls_stream = match acceptor.accept(stream).await {
                 Ok(stream) => stream,
                 Err(error) => {
-                    warn!(peer = %peer, %error, "gateway TLS handshake failed");
+                    log_tls_error(peer, &error);
                     return;
                 }
             };
@@ -138,7 +152,7 @@ async fn proxy(
         .get("cf-connecting-ip")
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.trim().parse::<IpAddr>().ok())
-        .filter(|ip| is_client_ip(*ip))
+        .filter(|ip| is_public_client_ip(*ip))
         .ok_or_else(|| anyhow!("missing or invalid CF-Connecting-IP"))?;
 
     let headers = sanitized_headers(&parts.headers, marker, client_ip)?;
@@ -183,11 +197,7 @@ fn sanitized_headers(
 ) -> Result<HeaderMap> {
     let mut headers = HeaderMap::new();
     for (name, value) in source {
-        if is_hop_by_hop(name)
-            || name == header::HOST
-            || name.as_str().eq_ignore_ascii_case("cf-connecting-ip")
-            || name.as_str().eq_ignore_ascii_case("x-forwarded-for")
-        {
+        if is_hop_by_hop(name) || name == header::HOST || is_forwarding_header(name) {
             continue;
         }
         headers.append(name.clone(), value.clone());
@@ -200,10 +210,57 @@ fn sanitized_headers(
     Ok(headers)
 }
 
-fn is_client_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => !(ip.is_loopback() || ip.is_unspecified() || ip.is_multicast()),
-        IpAddr::V6(ip) => !(ip.is_loopback() || ip.is_unspecified() || ip.is_multicast()),
+fn load_marker(marker: Option<String>, marker_file: Option<PathBuf>) -> Result<HeaderName> {
+    let value = match (marker, marker_file) {
+        (Some(value), None) => value,
+        (None, Some(path)) => std::fs::read_to_string(&path)
+            .with_context(|| format!("read marker file {}", path.display()))?,
+        (None, None) => DEFAULT_MARKER.to_string(),
+        (Some(_), Some(_)) => bail!("--marker and --marker-file are mutually exclusive"),
+    };
+    let value = value.trim();
+    if value.is_empty() {
+        bail!("marker must not be empty");
+    }
+    HeaderName::from_bytes(value.as_bytes()).with_context(|| "invalid marker header")
+}
+
+fn is_forwarding_header(name: &HeaderName) -> bool {
+    matches!(
+        name.as_str(),
+        "cf-connecting-ip"
+            | "x-forwarded-for"
+            | "forwarded"
+            | "x-real-ip"
+            | "true-client-ip"
+            | "x-client-ip"
+    )
+}
+
+fn is_reserved_marker(name: &HeaderName) -> bool {
+    name == header::HOST || is_hop_by_hop(name) || is_forwarding_header(name)
+}
+
+fn is_loopback_authority(authority: &http::uri::Authority) -> bool {
+    let host = authority.host();
+    let host = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host);
+    host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+fn log_tls_error(peer: SocketAddr, error: &std::io::Error) {
+    if matches!(
+        error.kind(),
+        ErrorKind::UnexpectedEof
+            | ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::BrokenPipe
+    ) {
+        debug!(peer = %peer, %error, "gateway TLS handshake closed");
+    } else {
+        warn!(peer = %peer, %error, "gateway TLS handshake failed");
     }
 }
 
@@ -257,4 +314,128 @@ fn load_tls(cert_path: &PathBuf, key_path: &PathBuf) -> Result<ServerConfig> {
         .context("build TLS server config")?;
     config.alpn_protocols = vec![b"h2".to_vec()];
     Ok(config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitized_headers_keep_only_trusted_forwarding() {
+        let mut source = HeaderMap::new();
+        source.insert(
+            HeaderName::from_static("x-forwarded-for"),
+            HeaderValue::from_static("198.51.100.9"),
+        );
+        source.insert(
+            HeaderName::from_static("cf-connecting-ip"),
+            HeaderValue::from_static("198.51.100.9"),
+        );
+        source.insert(
+            HeaderName::from_static("forwarded"),
+            HeaderValue::from_static("for=198.51.100.9"),
+        );
+        source.insert(
+            HeaderName::from_static("x-real-ip"),
+            HeaderValue::from_static("198.51.100.9"),
+        );
+        source.insert(
+            HeaderName::from_static("true-client-ip"),
+            HeaderValue::from_static("198.51.100.9"),
+        );
+        source.insert(
+            HeaderName::from_static("x-client-ip"),
+            HeaderValue::from_static("198.51.100.9"),
+        );
+        source.insert(
+            HeaderName::from_static("host"),
+            HeaderValue::from_static("example.test"),
+        );
+        source.insert(
+            HeaderName::from_static("x-test"),
+            HeaderValue::from_static("keep"),
+        );
+        let marker = HeaderName::from_static("x-wxmuma-edge-trusted");
+        let headers = sanitized_headers(
+            &source,
+            marker.clone(),
+            "203.0.113.10".parse().expect("test ip"),
+        )
+        .expect("sanitize");
+
+        assert_eq!(headers.get("x-forwarded-for").expect("xff"), "203.0.113.10");
+        assert_eq!(headers.get(marker).expect("marker"), "1");
+        assert_eq!(headers.get("x-test").expect("pass-through"), "keep");
+        for name in [
+            "cf-connecting-ip",
+            "forwarded",
+            "x-real-ip",
+            "true-client-ip",
+            "x-client-ip",
+            "host",
+        ] {
+            assert!(headers.get(name).is_none(), "{name} must be stripped");
+        }
+    }
+
+    #[test]
+    fn reserved_markers_are_rejected() {
+        for name in [
+            "host",
+            "x-forwarded-for",
+            "cf-connecting-ip",
+            "forwarded",
+            "x-real-ip",
+            "connection",
+        ] {
+            assert!(
+                is_reserved_marker(&HeaderName::from_bytes(name.as_bytes()).expect("name")),
+                "{name}"
+            );
+        }
+        assert!(!is_reserved_marker(&HeaderName::from_static(
+            "x-wxmuma-edge-trusted"
+        )));
+    }
+
+    #[test]
+    fn marker_comes_from_argument_file_or_default() {
+        let default = load_marker(None, None).expect("default marker");
+        assert_eq!(default.as_str(), DEFAULT_MARKER.to_ascii_lowercase());
+
+        let argument =
+            load_marker(Some("X-Test-Marker".to_string()), None).expect("argument marker");
+        assert_eq!(argument.as_str(), "x-test-marker");
+
+        let path = std::env::temp_dir().join(format!(
+            "v2node-marker-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::write(&path, "X-File-Marker\n").expect("write marker");
+        let file = load_marker(None, Some(path.clone())).expect("file marker");
+        std::fs::remove_file(path).expect("remove marker");
+        assert_eq!(file.as_str(), "x-file-marker");
+    }
+
+    #[test]
+    fn marker_rejects_empty_and_conflicting_inputs() {
+        assert!(load_marker(Some("  \n".to_string()), None).is_err());
+        assert!(load_marker(Some("X-Test".to_string()), Some(PathBuf::from("unused"))).is_err());
+    }
+
+    #[test]
+    fn upstream_must_be_literal_loopback() {
+        for value in ["127.0.0.1:10002", "[::1]:10002", "127.5.5.5:10002"] {
+            let authority: http::uri::Authority = value.parse().expect("authority");
+            assert!(is_loopback_authority(&authority), "{value}");
+        }
+        for value in ["10.0.0.1:10002", "[2001:db8::1]:10002", "example.com:10002"] {
+            let authority: http::uri::Authority = value.parse().expect("authority");
+            assert!(!is_loopback_authority(&authority), "{value}");
+        }
+    }
 }

@@ -55,11 +55,12 @@ sudo bash script/render-xray-config.sh \
 /usr/local/v2node/xhttp_gateway \
   --listen 127.0.0.1:10003 --upstream 127.0.0.1:10002 \
   --cert /etc/xray/origin.crt --key /etc/xray/origin.key \
-  --marker X-Wxmuma-Edge-Trusted
+  --marker-file /etc/xray/gateway-marker
 ```
 
 - 脚本默认 `--mode stream-up`；`--mode packet-up` 仅用于回环实验、兼容只实现 packet-up 的客户端或 H1 回源应急预案。
 - 网关模式 `--gateway --bridge-port ... --trusted-xff-marker X-Wxmuma-Edge-Trusted`：Xray 只监听 H2C；TLS 由 `xhttp_gateway` 终止，cloudflared 回源 `https://127.0.0.1:<gateway_port>`。
+- 示例 marker 为固定测试值；生产按节点随机生成，写入 `/etc/xray/gateway-marker`（0600），并让 Xray `trustedXForwardedFor` 使用同一头名。`--marker` 仅用于测试，避免出现在进程参数中。
 - 非网关模式仍可提供 `--tls-cert/--tls-key` 让 Xray 直接终止 TLS；该模式没有可信真实 IP（只看到回环），仅用于兼容/实验。
 - 可信真实 IP 模式禁止同时使用 `--decryption-file`（Rust 负责解密）。
 - 脚本只生成单个加密策略的 inbound；默认模式的加密/非加密用户必须分别生成不同端口/path 的配置。
@@ -148,16 +149,17 @@ ingress:
 Cloudflare 不允许 Transform Rule 对 `X-Forwarded-For` 执行 `set`/`add`（API 20087），只 remove 也不会产生真实 IP；Worker 子请求中的 XFF 同样被剥离。因此生产采用本地 `xhttp_gateway`：
 
 - cloudflared 回源 `https://127.0.0.1:<gateway_port>`；网关终止 TLS/H2。
-- 网关读取 Cloudflare 覆盖写入的 `CF-Connecting-IP`，删除客户端 XFF/CF-Connecting-IP，重写可信 XFF 与 marker。
-- 网关以 H2C 转发到 Xray；Xray 只监听回环。
-- `CF-Connecting-IP` 缺失/非法/回环时网关返回 502，Rust 不会收到回环 PROXY 源。
+- 网关读取 Cloudflare 覆盖写入的 `CF-Connecting-IP`，删除客户端 XFF/CF-Connecting-IP/Forwarded/X-Real-IP/True-Client-IP/X-Client-IP，重写可信 XFF 与 marker。
+- 网关以 H2C 转发到 Xray；Xray 只监听回环。网关启动时强制 `--upstream` 为回环字面量，marker 不得是 Host、逐跳头或上述转发头。
+- `CF-Connecting-IP` 缺失、非法、非公网（私网/CGNAT/链路本地/组播/广播）或回环（含 IPv4 映射回环）时网关返回 502，Rust 不会收到不可信 PROXY 源。
+- 上游连接超时 5s；TCP 探活造成的 TLS EOF 只记 debug，不再产生误导性的 WARN。
 
 ```bash
 # 网关 unit 的核心命令
 ExecStart=/usr/local/v2node/xhttp_gateway \
   --listen 127.0.0.1:10003 --upstream 127.0.0.1:10002 \
   --cert /etc/xray/origin.crt --key /etc/xray/origin.key \
-  --marker X-Wxmuma-Edge-Trusted
+  --marker-file /etc/xray/gateway-marker
 ```
 
 - 网关只监听回环；公网只暴露 Cloudflare。
@@ -192,6 +194,7 @@ bash cloudflare_fallback_e2e.sh
 ## 已知限制
 
 - 设备数：默认模式 Bridge 只看到 sidecar 回环地址，**不执行 IP 设备数限制，也不上报在线 IP**。`bridge.fallback=true` + 本地 H2 网关生效时，Rust 用 PROXY v2 真实 IP 恢复设备限制与在线 IP；网关缺失/非法 IP 时失败关闭。不得把 `127.0.0.1` 当作真实设备 IP。
+- 网关只接受公网客户端 IP；WARP/CGNAT/私网/链路本地客户端会被 502 拒绝，如确有需要须单独评估。
 - UDP/XUDP、H3、XMUX 高级调优不进入首版；相关用户继续 WS。
 - Cloudflare 必须使用命名 Tunnel；Quick Tunnel 会缓冲流式响应，不能用于验收。
 - **主路线为 stream-up + H2 回源**。HK/CF 全链路 Mihomo 实测可用（加密、Rust 鉴权/记账），10MB 下载略低于 packet-up，5MB 上传与并发明显更优。生产四台目前仍是 H1 回源；切换必须按 path/节点独立进行。
@@ -251,7 +254,9 @@ fallback 模式的客户端测试可由测试客户端注入 `X-Forwarded-For` �
 | 用户撤销后旧连接不断 | 确认面板 etag 已更新、Rust 收到用户列表删除；实测活动会话约 2.7s 关闭 |
 | 客户端经 CF 超时 | 先确认是命名 Tunnel；Quick Tunnel 会缓冲 SSE/XHTTP 流式响应，不是协议问题 |
 | stream-up 经 CF 30s 无数据 | 回源是否仍为 H1；检查 Xray `security: tls` + `alpn: ["h2"]`、ingress `https://` + `http2Origin: true` + `originServerName`、证书是否覆盖该域名且被 cloudflared 信任；切换隧道 transport 无效 |
-| 在线 IP 全是 127.0.0.1 / 设备限制失效 | 节点未开 `bridge.fallback`，或 Cloudflare 规则未覆盖 XFF/标记；检查 Xray `trustedXForwardedFor` 与规则标记头名一致。Rust 会拒绝回环 PROXY 源 |
+| 在线 IP 全是 127.0.0.1 / 设备限制失效 | 节点未开 `bridge.fallback`，或 Cloudflare 规则未覆盖 XFF/标记；检查 Xray `trustedXForwardedFor` 与网关 marker 一致。Rust 会拒绝回环 PROXY 源 |
+| 网关 502 / `missing or invalid CF-Connecting-IP` | 请求未经 Cloudflare 或源 IP 非公网；不要直连网关；检查 cloudflared 回源与 CF 边缘 |
+| 日志出现 `gateway TLS handshake closed` | TCP 探活正常，debug 级别；只有 `handshake failed` 才需检查 TLS/证书 |
 | fallback 模式全部连接失败 | 检查 Xray `fallbacks.dest` 是否指向 Rust `bridge.port`、`xver` 是否为 2、Rust 是否 `bridge.fallback=true`；缺 PROXY 头会被拒绝 |
 | 运行中切换 network/fallback 未生效 | 这是有意的安全限制：日志出现 `network or bridge.fallback change requires restarting v2node-rust`，重启服务后应用新配置 |
 | 加密用户 fallback 握手失败 | Xray 必须 `decryption: none`，由 Rust 解密；不要同时配置 `--decryption-file` |
@@ -269,7 +274,7 @@ fallback 模式的客户端测试可由测试客户端注入 `X-Forwarded-For` �
 
 - 不把 Xray/Bridge/API 绑定到非回环；Bridge 只接受回环。
 - 回源 TLS 使用真实证书/受信 CA；生产禁止 `noTLSVerify`。
-- 真实 IP 标记头按节点随机生成并保密；只由 Cloudflare 边缘规则覆盖设置，不写入订阅/日志。
+- 真实 IP 标记头按节点随机生成并保密；由网关写入，不写入订阅/日志/进程参数。`/etc/xray/gateway-marker` 权限 0600，内容与 Xray `trustedXForwardedFor` 一致。
 - 不记录 UUID 列表、订阅 URL、加密密钥或完整配置到日志/工单。
 - 固定版本 + SHA-256；禁止追随 `main`。
 - `LimitCORE=0`；不要重新开启 core dump。

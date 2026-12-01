@@ -37,8 +37,8 @@ XHTTP 主路线使用 Xray sidecar + Rust Bridge。默认模式下 Xray 完成�
 
 1. **Rust 仍是唯一认证/计费权威**。该模式下 Xray 不配置用户、不接 API、不向面板上报；Rust 不启动 Xray 用户同步（节点 `bridge.fallback=true`）。
 2. Xray `decryption` 必须为 `none`，由 Rust 按节点加密配置解密；否则 fallback 会收到已解密的明文而 Rust 仍按密文处理。
-3. Rust Bridge 只在 `bridge.fallback=true` 时解析 PROXY v2；缺失/非法/回环源地址一律拒绝，不回退到 peer IP。
-4. 网关只接受回环连接；读取 `CF-Connecting-IP`，删除客户端自带的 XFF/CF-Connecting-IP，重新写入可信 XFF 与 marker；缺失/非法/回环 IP 失败关闭。
+3. Rust Bridge 只在 `bridge.fallback=true` 时解析 PROXY v2；缺失/非法/回环/私网/CGNAT/链路本地/IPv4 映射回环的源地址一律拒绝，不回退到 peer IP。
+4. 网关只接受回环连接；启动时强制 `--upstream` 为回环字面量，marker 必须是专用非转发头；读取 `CF-Connecting-IP`，删除客户端自带的 XFF/CF-Connecting-IP/Forwarded/X-Real-IP/True-Client-IP/X-Client-IP，重新写入可信 XFF 与 marker；缺失/非法/非公网/回环 IP 失败关闭。marker 支持从 0600 文件读取，不写入日志或进程参数。
 5. Xray 只监听回环，且只信任网关写入的 marker；网关与 Xray 之间的 H2C 链路不暴露公网。
 6. UDP 仍不进入首版；fallback 的 UDP `command=2` 由 Rust 拒绝。
 7. 每用户 outbound/routing 模式保留为默认兼容模式（`bridge.fallback=false`）；可信真实 IP 节点使用 fallback 模式。
@@ -88,6 +88,7 @@ Cloudflare 边缘始终覆盖 `CF-Connecting-IP` 为真实客户端地址，且�
 - 真实 CF 大流量：50MiB 下载/上传 12s/9s；95MiB（约 100MB 十进制）下载/上传 24s/19s，均成功。100MiB（104,857,600B）下载被截断，说明实际边界接近 100MB；生产大请求体需按此限制设计并继续做 30 分钟长稳。
 - Xray 配置 `xray run -test` 通过；`clients: []`、`decryption: none`、`fallbacks`、`sockopt.trustedXForwardedFor`、stream-up + H2C 均正确生成。
 - 单测覆盖 PROXY v2 IPv4/IPv6 解析、非法签名/命令拒绝、回环源地址拒绝、同 IP 活跃连接放行。
+- 网关加固（2026-12-01）：单测覆盖私网/CGNAT/链路本地/IPv4 映射回环拒绝、转发头剥离、marker 文件与保留头拒绝、upstream 回环校验；hk2 回环 E2E 通过，marker 未写日志，TCP 探活不再产生 WARN。
 
 ## 已知限制：Cloudflare 空闲长连接
 
