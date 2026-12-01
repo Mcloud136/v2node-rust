@@ -24,8 +24,11 @@
 - 网关 marker/证书：marker 0600、私钥 0600、CA 644；证书 CN `hk2.wxmuma.cc.cd`，到期 2027-12-01。
 - 真实 CF：HK-1 经 Cloudflare 出口 hk2/HKG；Clash Verge GUI 选择 HK-1 后 HTTP 成功，Rust 记账增长。
 - MClash 交接证据：HK-1..HK-10 全部 HTTP 200；95MiB（99,614,720B）上传 HTTP 200；ECH accepted；官方 Xray `noGRPCHeader=false` 成功、`true` 失败。
-- Cloudflare 只读设置：`http2=on`、`long_lived_grpc=off`（未修改）；API 未返回独立 `grpc` 字段，gRPC 开关状态仍需控制台/API 确认。
+- Cloudflare 只读设置：Zone 为 Free；`http2=on`、`http3=on`、`cache_level=aggressive`、`browser_cache_ttl=14400`、`security_level=medium`、`long_lived_grpc=off`（未修改）；API 未返回独立 `grpc` 字段，gRPC 开关状态仍需控制台/API 确认。`long_lived_grpc=off` 与 MClash 交接的“gRPC 开关保持开启”存在口径差异，但当前真实 MClash 链路 200/95MiB 已通过，暂不修改 Cloudflare。
 - 已知边界：Cloudflare 单请求约 100MB 上限；GET 125s 无字节读超时；长连接继续走 WS。
+- Cache/边缘只读复核：对 `/xhttp/audit-<ts>` 经真实 CF H2 请求返回 `HTTP/2 400`、`cf-cache-status: DYNAMIC`，未命中缓存；Zone `cache_level=aggressive` 未缓存该 XHTTP 路径。
+- Access 只读复核：账户 Access apps 数量为 0；当前 XHTTP 不具备 Access 层保护，不能宣称 Access 已覆盖 GET/POST。
+- WAF：未做独立 WAF/速率规则验收；MClash 95MiB 上传通过说明当前路径未被 413/规则拦截，但不等于 WAF 全量验收。
 
 ## 未处理/待确认
 
