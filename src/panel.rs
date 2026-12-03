@@ -888,12 +888,12 @@ mod tests {
             "network": "ws",
             "network_settings": {
                 "path": "/cdn-api",
-                "headers": {"Host": "hk2.wxmuma.cc.cd"}
+                "headers": {"Host": "example.com"}
             },
             "protocol": "vless",
             "tls": 1,
             "tls_settings": {
-                "server_name": "hk2.wxmuma.cc.cd",
+                "server_name": "example.com",
                 "cert_mode": "none",
                 "ech": "cloudflare",
                 "ech_server_name": "",
@@ -926,7 +926,7 @@ mod tests {
     fn production_like_node_is_accepted() {
         let info: NodeInfo = serde_json::from_value(production_like_node()).unwrap();
         assert_eq!(info.ws_path(), Some("/cdn-api"));
-        assert_eq!(info.ws_host(), Some("hk2.wxmuma.cc.cd"));
+        assert_eq!(info.ws_host(), Some("example.com"));
         assert_eq!(info.base().push_seconds(1), 60);
         assert_eq!(info.base().pull_seconds(1), 60);
         assert_eq!(info.trusted_x_forwarded_for, vec!["X-Forwarded-For"]);
@@ -1033,7 +1033,7 @@ mod tests {
             "acceptProxyProtocol": null
         });
         value["tls_settings"] = serde_json::json!({
-            "server_name": "hk2.wxmuma.cc.cd",
+            "server_name": "example.com",
             "server_names": null,
             "dest": null,
             "short_id": null,

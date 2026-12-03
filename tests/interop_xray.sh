@@ -12,7 +12,7 @@ MOCK=$SCRIPT_DIR/mock_panel.py
 HTTP=$SCRIPT_DIR/http_echo.py
 XRAY=${XRAY:-/opt/xray-test/xray}
 UUID1=77777777-7777-7777-7777-777777777777
-HOST=hk2.wxmuma.cc.cd
+HOST=example.com
 PADDING=100-111-1111.75-0-111.50-0-3333
 
 cleanup_test_procs() {

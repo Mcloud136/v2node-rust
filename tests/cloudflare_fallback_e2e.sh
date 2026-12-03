@@ -2,7 +2,7 @@
 # Real Cloudflare fallback baseline test: temporary tunnel/DNS + TLS/H2 + stream-up.
 set -euo pipefail
 
-DIR=$(mktemp -d /tmp/wxmuma-cf-fallback.XXXXXX)
+DIR=$(mktemp -d /tmp/xhttp-cf-fallback.XXXXXX)
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 BIN=${BIN:-/tmp/xhttp-fb-test}
 XRAY=${XRAY:-$BIN/xray}
@@ -12,7 +12,7 @@ MOCK=$SCRIPT_DIR/mock_panel.py
 HTTP=$SCRIPT_DIR/http_echo.py
 CF_HOST=${CF_HOST:?CF_HOST is required}
 CF_MARKER=${CF_MARKER:?CF_MARKER is required}
-CF_TUNNEL=${CF_TUNNEL:-wxmuma-xhttp-fb-$(date +%s)}
+CF_TUNNEL=${CF_TUNNEL:-xhttp-fb-$(date +%s)}
 CF_TOKEN_FILE=${CF_TOKEN_FILE:-/tmp/cf-token-test}
 CF_DNS_TOKEN_FILE=${CF_DNS_TOKEN_FILE:-$CF_TOKEN_FILE}
 CF_RULE_TOKEN_FILE=${CF_RULE_TOKEN_FILE:-$CF_TOKEN_FILE}
@@ -143,7 +143,7 @@ else
     headers="$headers, \"X-Forwarded-For\": \"$SPOOF_XFF\""
   fi
 fi
-[ -n "$CF_EDGE_IP" ] || CF_EDGE_IP=$(dig @1.1.1.1 +short hk2.wxmuma.cc.cd 2>/dev/null | head -n 1)
+[ -n "$CF_EDGE_IP" ] || CF_EDGE_IP=$(dig @1.1.1.1 +short "$CF_HOST" 2>/dev/null | head -n 1)
 [ -n "$CF_EDGE_IP" ] || fail "could not determine Cloudflare edge IP"
 cat > "$DIR/xray-client.json" <<EOF
 {"log":{"loglevel":"debug"},"policy":{"levels":{"0":{"connIdle":1900}}},"inbounds":[{"listen":"127.0.0.1","port":$SOCKS,"protocol":"socks","settings":{"udp":false}}],"outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"$CF_EDGE_IP","port":443,"users":[{"id":"$UUID","encryption":"$client_encryption"}]}]},"streamSettings":{"network":"xhttp","security":"tls","tlsSettings":{"serverName":"$CF_HOST","alpn":["h2"]},"xhttpSettings":{"host":"$CF_HOST","path":"/xhttp","mode":"stream-up","headers":{$headers}}}}]}

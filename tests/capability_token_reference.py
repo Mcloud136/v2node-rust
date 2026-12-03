@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reference implementation for the wxmuma capability token v1 fixed vector."""
+"""Reference implementation for the capability token v1 fixed vector."""
 
 import base64
 import hashlib

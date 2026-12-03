@@ -786,12 +786,12 @@ mod tests {
             "network": "ws",
             "network_settings": {
                 "path": "/cdn-api",
-                "headers": {"Host": "hk2.wxmuma.cc.cd"}
+                "headers": {"Host": "example.com"}
             },
             "protocol": "vless",
             "tls": 1,
             "tls_settings": {
-                "server_name": "hk2.wxmuma.cc.cd",
+                "server_name": "example.com",
                 "cert_mode": "none"
             },
             "flow": "",
@@ -950,17 +950,11 @@ mod tests {
 
     #[test]
     fn host_validation_matches_xray() {
-        assert!(is_valid_http_host("hk2.wxmuma.cc.cd", "hk2.wxmuma.cc.cd"));
-        assert!(is_valid_http_host("HK2.WXMUMA.CC.CD", "hk2.wxmuma.cc.cd"));
-        assert!(is_valid_http_host(
-            "hk2.wxmuma.cc.cd:443",
-            "hk2.wxmuma.cc.cd"
-        ));
-        assert!(!is_valid_http_host("evil.example.com", "hk2.wxmuma.cc.cd"));
-        assert!(!is_valid_http_host(
-            "evil.example.com:443",
-            "hk2.wxmuma.cc.cd"
-        ));
+        assert!(is_valid_http_host("example.com", "example.com"));
+        assert!(is_valid_http_host("EXAMPLE.COM", "example.com"));
+        assert!(is_valid_http_host("example.com:443", "example.com"));
+        assert!(!is_valid_http_host("evil.example.com", "example.com"));
+        assert!(!is_valid_http_host("evil.example.com:443", "example.com"));
     }
 
     #[test]
@@ -1041,7 +1035,7 @@ mod tests {
             .unwrap();
         request
             .headers_mut()
-            .insert("Host", HeaderValue::from_static("hk2.wxmuma.cc.cd"));
+            .insert("Host", HeaderValue::from_static("example.com"));
         request.headers_mut().insert(
             "Sec-WebSocket-Protocol",
             HeaderValue::from_str(&early_raw).unwrap(),
@@ -1194,7 +1188,7 @@ mod tests {
             .unwrap();
         request
             .headers_mut()
-            .insert("Host", HeaderValue::from_static("hk2.wxmuma.cc.cd"));
+            .insert("Host", HeaderValue::from_static("example.com"));
         let (mut ws, _) = tokio_tungstenite::connect_async(request).await.unwrap();
         let payload: Vec<u8> = (0..512_000u32).map(|index| index as u8).collect();
         let mut bytes = ipv4_request(uuid, 1, echo_port, b"");
@@ -1256,7 +1250,7 @@ mod tests {
             .unwrap();
         request
             .headers_mut()
-            .insert("Host", HeaderValue::from_static("hk2.wxmuma.cc.cd"));
+            .insert("Host", HeaderValue::from_static("example.com"));
         let (ws, _) = tokio_tungstenite::connect_async(request).await.unwrap();
         let (mut ws_sink, mut ws_stream) = ws.split();
         let payload: Vec<u8> = (0..1_048_576u32).map(|index| index as u8).collect();
@@ -1323,14 +1317,14 @@ mod tests {
             .unwrap();
         first
             .headers_mut()
-            .insert("Host", HeaderValue::from_static("hk2.wxmuma.cc.cd"));
+            .insert("Host", HeaderValue::from_static("example.com"));
         let (first_ws, _) = tokio_tungstenite::connect_async(first).await.unwrap();
         let mut second = format!("ws://127.0.0.1:{port}/cdn-api")
             .into_client_request()
             .unwrap();
         second
             .headers_mut()
-            .insert("Host", HeaderValue::from_static("hk2.wxmuma.cc.cd"));
+            .insert("Host", HeaderValue::from_static("example.com"));
         assert!(tokio_tungstenite::connect_async(second).await.is_err());
         drop(first_ws);
         cancel.cancel();
@@ -1391,7 +1385,7 @@ mod tests {
             .unwrap();
         request
             .headers_mut()
-            .insert("Host", HeaderValue::from_static("hk2.wxmuma.cc.cd"));
+            .insert("Host", HeaderValue::from_static("example.com"));
         let (mut ws, _) = tokio_tungstenite::connect_async(request).await.unwrap();
         tokio::time::sleep(Duration::from_millis(3500)).await;
         let mut closed = false;
@@ -1445,7 +1439,7 @@ mod tests {
                 .unwrap();
             request
                 .headers_mut()
-                .insert("Host", HeaderValue::from_static("hk2.wxmuma.cc.cd"));
+                .insert("Host", HeaderValue::from_static("example.com"));
             tokio_tungstenite::connect_async(request)
         };
         let (first_ws, _) = connect(first.local_addr.port()).await.unwrap();
@@ -1476,7 +1470,7 @@ mod tests {
             .unwrap();
         request
             .headers_mut()
-            .insert("Host", HeaderValue::from_static("hk2.wxmuma.cc.cd"));
+            .insert("Host", HeaderValue::from_static("example.com"));
         let (mut ws, _) = tokio_tungstenite::connect_async(request).await.unwrap();
         node_cancel.cancel();
         let closed = tokio::time::timeout(Duration::from_secs(2), ws.next())
@@ -1534,7 +1528,7 @@ mod tests {
             .unwrap();
         request
             .headers_mut()
-            .insert("Host", HeaderValue::from_static("hk2.wxmuma.cc.cd"));
+            .insert("Host", HeaderValue::from_static("example.com"));
         let (mut ws, _) = tokio_tungstenite::connect_async(request).await.unwrap();
         let bytes = ipv4_request(uuid, 1, echo_port, b"hello");
         ws.send(Message::Binary(bytes.into())).await.unwrap();
@@ -1569,14 +1563,14 @@ mod tests {
             .unwrap();
         old_path
             .headers_mut()
-            .insert("Host", HeaderValue::from_static("hk2.wxmuma.cc.cd"));
+            .insert("Host", HeaderValue::from_static("example.com"));
         assert!(tokio_tungstenite::connect_async(old_path).await.is_err());
         let mut new_path = format!("ws://127.0.0.1:{port}/new-api")
             .into_client_request()
             .unwrap();
         new_path
             .headers_mut()
-            .insert("Host", HeaderValue::from_static("hk2.wxmuma.cc.cd"));
+            .insert("Host", HeaderValue::from_static("example.com"));
         let (new_ws, _) = tokio_tungstenite::connect_async(new_path).await.unwrap();
         drop(new_ws);
         drop(ws);
@@ -1589,7 +1583,7 @@ mod tests {
         let (listener, cancel) =
             start_capability_listener(capability_node(CapabilityMode::Required), None).await;
         let port = listener.local_addr.port();
-        let host = "hk2.wxmuma.cc.cd";
+        let host = "example.com";
 
         assert_eq!(
             websocket_status(capability_request(port, "/cdn-api", host)).await,
@@ -1764,7 +1758,7 @@ mod tests {
         let (listener, cancel) =
             start_capability_listener(capability_node(CapabilityMode::Required), None).await;
         let port = listener.local_addr.port();
-        let host = "hk2.wxmuma.cc.cd";
+        let host = "example.com";
         let now = unix_time_now();
         let mut responses = Vec::new();
 
@@ -1844,7 +1838,7 @@ mod tests {
         let (listener, cancel) =
             start_capability_listener(capability_node(CapabilityMode::Optional), None).await;
         let port = listener.local_addr.port();
-        let host = "hk2.wxmuma.cc.cd";
+        let host = "example.com";
         assert_eq!(
             websocket_status(capability_request(port, "/cdn-api", host)).await,
             StatusCode::SWITCHING_PROTOCOLS
@@ -1893,7 +1887,7 @@ mod tests {
             .node_id = Some(10);
         let (listener, cancel) = start_capability_listener(node, None).await;
         let port = listener.local_addr.port();
-        let host = "hk2.wxmuma.cc.cd";
+        let host = "example.com";
         let now = unix_time_now();
 
         let owner_request = capability_request(port, "/cdn-api", host);
@@ -1919,7 +1913,7 @@ mod tests {
         let (listener, cancel) =
             start_capability_listener(capability_node(CapabilityMode::Required), None).await;
         let port = listener.local_addr.port();
-        let host = "hk2.wxmuma.cc.cd";
+        let host = "example.com";
 
         let mut invalid = capability_node(CapabilityMode::Required);
         invalid
@@ -1957,7 +1951,7 @@ mod tests {
         let node = capability_node(CapabilityMode::Required);
         let (listener, cancel) = start_capability_listener(node.clone(), None).await;
         let port = listener.local_addr.port();
-        let request = capability_request(port, "/cdn-api", "hk2.wxmuma.cc.cd");
+        let request = capability_request(port, "/cdn-api", "example.com");
         let now = unix_time_now();
         let token = sign_capability_request(&request, "current", 10, now, now + 300);
         assert_eq!(
@@ -1983,7 +1977,7 @@ mod tests {
         let (listener, cancel) =
             start_capability_listener(capability_node(CapabilityMode::Required), None).await;
         let port = listener.local_addr.port();
-        let request = capability_request(port, "/cdn-api", "hk2.wxmuma.cc.cd");
+        let request = capability_request(port, "/cdn-api", "example.com");
         let now = unix_time_now();
         let token = sign_capability_request(&request, "current", 10, now, now + 300);
         let mut tasks = Vec::new();
@@ -2010,7 +2004,7 @@ mod tests {
         let (listener, cancel) =
             start_capability_listener(capability_node(CapabilityMode::Required), Some(1)).await;
         let port = listener.local_addr.port();
-        let host = "hk2.wxmuma.cc.cd";
+        let host = "example.com";
         let now = unix_time_now();
         let first = capability_request(port, "/cdn-api", host);
         let first_token = sign_capability_request(&first, "current", 10, now, now + 300);
@@ -2043,7 +2037,7 @@ mod tests {
         });
         let (listener, cancel) = start_capability_listener(node, None).await;
         let port = listener.local_addr.port();
-        let host = "hk2.wxmuma.cc.cd";
+        let host = "example.com";
         let now = unix_time_now();
         for kid in ["current", "old"] {
             let request = capability_request(port, "/cdn-api", host);

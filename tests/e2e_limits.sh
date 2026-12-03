@@ -10,7 +10,7 @@ MOCK=$SCRIPT_DIR/mock_panel.py
 UUID1=44444444-4444-4444-4444-444444444444
 PORT=20003
 PANEL=18083
-HOST=hk2.wxmuma.cc.cd
+HOST=example.com
 
 fail() {
   echo "LIMITS_E2E_FAIL: $*"

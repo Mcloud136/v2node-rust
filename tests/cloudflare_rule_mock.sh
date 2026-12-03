@@ -2,7 +2,7 @@
 # Offline test for the Cloudflare Transform Rule tool (no real API calls).
 set -euo pipefail
 
-DIR=$(mktemp -d /tmp/wxmuma-cf-rule.XXXXXX)
+DIR=$(mktemp -d /tmp/xhttp-cf-rule.XXXXXX)
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 TOOL="$SCRIPT_DIR/../script/cloudflare_transform_rule.py"
 MOCK="$SCRIPT_DIR/mock_cloudflare_rules.py"
@@ -35,10 +35,10 @@ done
 
 export CF_API_BASE="http://127.0.0.1:$PORT/client/v4"
 export CLOUDFLARE_API_TOKEN="test-token-not-real"
-export CF_ZONE_NAME="wxmuma.cc.cd"
-export CF_TEST_HOST="xhttp-rule-test.wxmuma.cc.cd"
+export CF_ZONE_NAME="example.com"
+export CF_TEST_HOST="xhttp-rule-test.example.com"
 export CF_TEST_PATH="/xhttp"
-export CF_MARKER="X-Wxmuma-Edge-Test"
+export CF_MARKER="X-Edge-Test"
 export CF_RULE_STATE="$STATE"
 
 python3 "$TOOL" apply > "$DIR/apply.out" || fail "apply failed"

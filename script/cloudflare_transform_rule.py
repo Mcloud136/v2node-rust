@@ -18,7 +18,7 @@ TEST_HOST = os.environ.get("CF_TEST_HOST", "")
 PATH_PREFIX = os.environ.get("CF_TEST_PATH", "/xhttp")
 MARKER = os.environ.get("CF_MARKER", "")
 RULE_MODE = os.environ.get("CF_RULE_MODE", "remove_xff")
-STATE_PATH = os.environ.get("CF_RULE_STATE", "/tmp/wxmuma-cf-xhttp-rule.json")
+STATE_PATH = os.environ.get("CF_RULE_STATE", "/tmp/xhttp-cf-rule.json")
 PHASE = "http_request_late_transform"
 REF = "wxmuma_xhttp_real_ip"
 
@@ -123,7 +123,7 @@ def build_rule():
         fail(f"unknown CF_RULE_MODE {RULE_MODE}")
     return {
         "ref": REF,
-        "description": "wxmuma XHTTP trusted real-IP test",
+        "description": "XHTTP trusted real-IP test",
         "expression": rule_expression(),
         "action": "rewrite",
         "action_parameters": {"headers": headers},
