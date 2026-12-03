@@ -1,7 +1,7 @@
 use aes::cipher::{KeyIvInit, StreamCipher};
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
-use bytes::{Buf, BufMut, BytesMut};
+use bytes::{Buf, BytesMut};
 use ctr::Ctr128BE;
 use ml_kem::{
     Ciphertext, EncapsulationKey, KeyExport, MlKem768,
@@ -920,16 +920,13 @@ where
     let join = tokio::spawn(async move {
         let net_to_app = async {
             let mut net_buffer = pool_take(capacity);
-            let mut net_tmp = pool_take(capacity.max(1024));
             let mut header_plain: Option<[u8; 5]> = None;
             'outer: loop {
-                net_tmp.clear();
-                net_tmp.reserve(capacity.max(1024));
-                let read = match net_reader.read_buf(&mut net_tmp).await {
+                net_buffer.reserve(capacity.max(1024));
+                match net_reader.read_buf(&mut net_buffer).await {
                     Ok(0) | Err(_) => break,
-                    Ok(read) => read,
-                };
-                net_buffer.put_slice(&net_tmp[..read]);
+                    Ok(_) => {}
+                }
                 loop {
                     if header_plain.is_none() {
                         if net_buffer.len() < 5 {
@@ -976,7 +973,6 @@ where
                 }
             }
             pool_give(net_buffer);
-            pool_give(net_tmp);
             let _ = app_writer.shutdown().await;
         };
         let app_to_net = async {

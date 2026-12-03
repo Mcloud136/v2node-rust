@@ -2,7 +2,10 @@ use anyhow::{Context, Result, anyhow, bail};
 use std::{
     net::{IpAddr, SocketAddr},
     pin::Pin,
-    sync::{Arc, Mutex, atomic::Ordering},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
     task::{Context as TaskContext, Poll},
     time::{Duration, Instant},
 };
@@ -29,6 +32,37 @@ pub struct VlessContext {
     pub node: Arc<NodeInfo>,
     pub encryption: Option<Arc<EncryptionServer>>,
     pub cancel: CancellationToken,
+}
+
+static ACTIVITY_EPOCH: OnceLock<Instant> = OnceLock::new();
+
+fn activity_millis() -> u64 {
+    ACTIVITY_EPOCH
+        .get_or_init(Instant::now)
+        .elapsed()
+        .as_millis() as u64
+}
+
+struct Activity {
+    last_ms: AtomicU64,
+}
+
+impl Activity {
+    fn new() -> Self {
+        Self {
+            last_ms: AtomicU64::new(activity_millis()),
+        }
+    }
+
+    fn touch(&self) {
+        self.last_ms.store(activity_millis(), Ordering::Relaxed);
+    }
+
+    fn elapsed(&self) -> Duration {
+        Duration::from_millis(
+            activity_millis().saturating_sub(self.last_ms.load(Ordering::Relaxed)),
+        )
+    }
 }
 
 pub async fn serve<S>(
@@ -325,7 +359,7 @@ where
     let (mut outbound_reader, mut outbound_writer) = stream.into_split();
     let storage = context.state.counters.storage(uuid);
     let idle_secs = context.runtime.connection_idle_timeout_secs;
-    let activity = (idle_secs > 0).then(|| Arc::new(Mutex::new(Instant::now())));
+    let activity = (idle_secs > 0).then(|| Arc::new(Activity::new()));
     let up = pump(
         reader,
         &mut outbound_writer,
@@ -355,10 +389,7 @@ where
                 tokio::select! {
                     () = watchdog_token.cancelled() => break,
                     () = sleep(interval) => {
-                        let idle = watchdog_activity
-                            .lock()
-                            .map(|last| last.elapsed())
-                            .unwrap_or_default();
+                        let idle = watchdog_activity.elapsed();
                         if idle >= Duration::from_secs(idle_secs) {
                             watchdog_token.cancel();
                             break;
@@ -414,7 +445,7 @@ async fn pump<R, W>(
     bucket: Option<&RateBucket>,
     token: &CancellationToken,
     buffer_size: usize,
-    activity: Option<&Mutex<Instant>>,
+    activity: Option<&Activity>,
 ) -> Result<PumpEnd>
 where
     R: AsyncRead + Unpin,
@@ -435,10 +466,8 @@ where
                 }
             }
         };
-        if let Some(activity) = activity
-            && let Ok(mut last) = activity.lock()
-        {
-            *last = Instant::now();
+        if let Some(activity) = activity {
+            activity.touch();
         }
         if let Some(bucket) = bucket {
             bucket.acquire(read).await;
@@ -567,7 +596,7 @@ where
         "UDP relay ready"
     );
     let storage = context.state.counters.storage(uuid);
-    let activity = Arc::new(Mutex::new(Instant::now()));
+    let activity = Arc::new(Activity::new());
     let up = udp_up(
         reader,
         &session,
@@ -593,10 +622,7 @@ where
             tokio::select! {
                 () = watchdog_token.cancelled() => break,
                 () = sleep(interval) => {
-                    let idle = watchdog_activity
-                        .lock()
-                        .map(|last| last.elapsed())
-                        .unwrap_or_default();
+                    let idle = watchdog_activity.elapsed();
                     if idle >= Duration::from_secs(idle_secs) {
                         debug!(phase = "idle_timeout", "UDP relay idle timeout");
                         watchdog_token.cancel();
@@ -621,7 +647,7 @@ async fn udp_up<R>(
     storage: &TrafficStorage,
     bucket: Option<&RateBucket>,
     token: &CancellationToken,
-    activity: &Arc<Mutex<Instant>>,
+    activity: &Arc<Activity>,
 ) -> Result<()>
 where
     R: AsyncRead + Unpin,
@@ -659,9 +685,7 @@ where
                 })?;
             }
         }
-        if let Ok(mut last) = activity.lock() {
-            *last = Instant::now();
-        }
+        activity.touch();
         if let Some(bucket) = bucket {
             bucket.acquire(length).await;
         }
@@ -690,7 +714,7 @@ async fn udp_down<W>(
     storage: &TrafficStorage,
     bucket: Option<&RateBucket>,
     token: &CancellationToken,
-    activity: &Arc<Mutex<Instant>>,
+    activity: &Arc<Activity>,
 ) -> Result<()>
 where
     W: AsyncWrite + Unpin,
@@ -712,9 +736,7 @@ where
                 })?
             }
         };
-        if let Ok(mut last) = activity.lock() {
-            *last = Instant::now();
-        }
+        activity.touch();
         if let Some(bucket) = bucket {
             bucket.acquire(read).await;
         }

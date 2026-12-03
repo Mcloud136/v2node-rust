@@ -192,35 +192,27 @@ async fn proxy(
 }
 
 fn sanitize_headers(headers: &mut HeaderMap, marker: HeaderName, client_ip: IpAddr) -> Result<()> {
-    let mut kept = HeaderMap::new();
-    for (name, value) in headers.drain() {
-        let Some(name) = name else {
-            continue;
-        };
-        if !is_hop_by_hop(&name) && name != header::HOST && !is_forwarding_header(&name) {
-            kept.append(name, value);
-        }
+    drop(headers.remove(header::HOST));
+    remove_hop_by_hop(headers);
+    for name in FORWARDING_HEADERS {
+        drop(headers.remove(name));
     }
-    kept.insert(
+    headers.insert(
         HeaderName::from_static("x-forwarded-for"),
         HeaderValue::from_str(&client_ip.to_string()).context("encode client IP")?,
     );
-    kept.insert(marker, HeaderValue::from_static("1"));
-    *headers = kept;
+    headers.insert(marker, HeaderValue::from_static("1"));
     Ok(())
 }
 
 fn retain_end_to_end(headers: &mut HeaderMap) {
-    let mut kept = HeaderMap::new();
-    for (name, value) in headers.drain() {
-        let Some(name) = name else {
-            continue;
-        };
-        if !is_hop_by_hop(&name) {
-            kept.append(name, value);
-        }
+    remove_hop_by_hop(headers);
+}
+
+fn remove_hop_by_hop(headers: &mut HeaderMap) {
+    for name in HOP_BY_HOP_HEADERS {
+        drop(headers.remove(name));
     }
-    *headers = kept;
 }
 
 fn load_marker(marker: Option<String>, marker_file: Option<PathBuf>) -> Result<HeaderName> {
@@ -238,16 +230,17 @@ fn load_marker(marker: Option<String>, marker_file: Option<PathBuf>) -> Result<H
     HeaderName::from_bytes(value.as_bytes()).with_context(|| "invalid marker header")
 }
 
+const FORWARDING_HEADERS: [&str; 6] = [
+    "cf-connecting-ip",
+    "x-forwarded-for",
+    "forwarded",
+    "x-real-ip",
+    "true-client-ip",
+    "x-client-ip",
+];
+
 fn is_forwarding_header(name: &HeaderName) -> bool {
-    matches!(
-        name.as_str(),
-        "cf-connecting-ip"
-            | "x-forwarded-for"
-            | "forwarded"
-            | "x-real-ip"
-            | "true-client-ip"
-            | "x-client-ip"
-    )
+    FORWARDING_HEADERS.contains(&name.as_str())
 }
 
 fn is_reserved_marker(name: &HeaderName) -> bool {
@@ -277,18 +270,19 @@ fn log_tls_error(peer: SocketAddr, error: &std::io::Error) {
     }
 }
 
+const HOP_BY_HOP_HEADERS: [&str; 8] = [
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
+
 fn is_hop_by_hop(name: &HeaderName) -> bool {
-    matches!(
-        name.as_str(),
-        "connection"
-            | "keep-alive"
-            | "proxy-authenticate"
-            | "proxy-authorization"
-            | "te"
-            | "trailer"
-            | "transfer-encoding"
-            | "upgrade"
-    )
+    HOP_BY_HOP_HEADERS.contains(&name.as_str())
 }
 
 fn box_body<B>(body: B) -> ProxyBody
@@ -368,6 +362,12 @@ mod tests {
             HeaderName::from_static("x-test"),
             HeaderValue::from_static("keep"),
         );
+        for name in HOP_BY_HOP_HEADERS {
+            source.insert(
+                HeaderName::from_bytes(name.as_bytes()).expect("hop name"),
+                HeaderValue::from_static("strip"),
+            );
+        }
         let marker = HeaderName::from_static("x-wxmuma-edge-trusted");
         let mut headers = source;
         sanitize_headers(
@@ -388,6 +388,9 @@ mod tests {
             "x-client-ip",
             "host",
         ] {
+            assert!(headers.get(name).is_none(), "{name} must be stripped");
+        }
+        for name in HOP_BY_HOP_HEADERS {
             assert!(headers.get(name).is_none(), "{name} must be stripped");
         }
     }

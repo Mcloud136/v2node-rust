@@ -13,7 +13,7 @@ use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UserEntry {
     pub uid: i32,
     pub speed_limit: i32,
@@ -46,35 +46,23 @@ impl UserStore {
     }
 
     pub fn apply(&self, users: Vec<(Uuid, UserEntry)>) -> UserDiff {
-        let incoming: HashMap<Uuid, UserEntry> = users.into_iter().collect();
+        let mut incoming: HashMap<Uuid, UserEntry> = users.into_iter().collect();
         let mut diff = UserDiff::default();
-        let existing: Vec<(Uuid, UserEntry)> = self
-            .users
-            .iter()
-            .map(|entry| (*entry.key(), *entry.value()))
-            .collect();
-        for (uuid, old) in existing {
-            match incoming.get(&uuid) {
-                None => {
-                    self.users.remove(&uuid);
-                    diff.removed.push((uuid, old));
-                }
-                Some(new)
-                    if new.uid != old.uid
-                        || new.speed_limit != old.speed_limit
-                        || new.device_limit != old.device_limit =>
-                {
-                    self.users.insert(uuid, *new);
-                    diff.modified.push((uuid, *new));
-                }
-                Some(_) => {}
+        self.users.retain(|uuid, old| match incoming.remove(uuid) {
+            None => {
+                diff.removed.push((*uuid, *old));
+                false
             }
-        }
+            Some(new) if new != *old => {
+                *old = new;
+                diff.modified.push((*uuid, new));
+                true
+            }
+            Some(_) => true,
+        });
         for (uuid, entry) in incoming {
-            if !self.users.contains_key(&uuid) {
-                self.users.insert(uuid, entry);
-                diff.added.push((uuid, entry));
-            }
+            self.users.insert(uuid, entry);
+            diff.added.push((uuid, entry));
         }
         diff
     }

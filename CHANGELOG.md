@@ -1,5 +1,21 @@
 # 更新日志
 
+## v0.2.3-rc1 - 2026-12-04
+
+服务端热路径优化的候选批次；现有 `v0.2.3` Release 与标签保持不变。
+
+### 性能
+
+- VLESS Encryption 网络读取直接写入复用的 `BytesMut`，删除每连接的 16KB 临时缓冲和一次拷贝。
+- XHTTP 网关请求/响应头改为原地删除固定头名，不再为每个请求重建整张 `HeaderMap`。
+- 用户表 diff 改为单次 `DashMap::retain`，去掉全量用户拷贝和二次 `contains_key` 扫描。
+- TCP/UDP 空闲检测改为原子毫秒时间戳，去掉每包 `Mutex` 加锁。
+
+### 验证
+
+- `cargo fmt --all`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 通过。
+- L3 回环对照：HEAD `0.98 ms / 1023 MiB/s`，当前 `1.01 ms / 993.7 MiB/s`，差异在噪声内；本批收益需结合高并发/WAN 继续验证。
+
 ## v0.2.3 - 2026-12-03
 
 可安装发布版本。汇总 v0.2.2 之后的 XHTTP 入口、Xray 控制面和数据面性能优化；v0.2.1 / v0.2.2 仅为内部 tag，没有独立版本号或 Release 制品。

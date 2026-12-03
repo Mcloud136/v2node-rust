@@ -27,7 +27,7 @@ manual_let_else = "deny"
 
 [package]
 name = "v2node-rust"
-version = "0.2.3"
+version = "0.2.3-rc1"
 edition = "2024"
 rust-version = "1.99"
 
