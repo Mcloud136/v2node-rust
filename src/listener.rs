@@ -160,12 +160,14 @@ impl NodeListener {
                     () = cancel.cancelled() => break,
                     _ = metrics_interval.tick() => {
                         let current = accept_state.load();
-                        info!(
-                            addr = %local_addr,
-                            mode = ?current.config.capability.mode(),
-                            metrics = ?current.config.capability.metrics_snapshot(),
-                            "capability metrics"
-                        );
+                        if current.config.capability.mode() != CapabilityMode::Off {
+                            info!(
+                                addr = %local_addr,
+                                mode = ?current.config.capability.mode(),
+                                metrics = ?current.config.capability.metrics_snapshot(),
+                                "capability metrics"
+                            );
+                        }
                     }
                     accepted = listener.accept() => {
                         match accepted {
@@ -173,9 +175,9 @@ impl NodeListener {
                                 // Match the outbound side: Nagle would delay the 2-byte
                                 // VLESS response and small TLS records by up to 40ms.
                                 stream.set_nodelay(true).ok();
-                                let current = accept_state.load_full();
-                                let config = current.config.clone();
-                                let context = current.context.clone();
+                                let current = accept_state.load();
+                                let config = Arc::clone(&current.config);
+                                let context = Arc::clone(&current.context);
                                 let permit = match config.connection_limit.as_ref() {
                                     Some(limit) => match limit.clone().try_acquire_owned() {
                                         Ok(permit) => Some(permit),
@@ -246,7 +248,7 @@ async fn handle_connection(
     context: Arc<VlessContext>,
 ) -> Result<()> {
     let peer_ip = peer.ip();
-    if let Some(acceptor) = config.tls.clone() {
+    if let Some(acceptor) = config.tls.as_ref() {
         let stream = tokio::time::timeout(config.tls_handshake_timeout, acceptor.accept(stream))
             .await
             .map_err(|_| anyhow!("TLS handshake timeout"))?
@@ -385,60 +387,62 @@ where
                 return Err(error_response(StatusCode::NOT_FOUND, "not found"));
             }
         }
-        if config_callback.capability.mode() == CapabilityMode::Required
-            && request.headers().contains_key("sec-websocket-protocol")
-        {
-            return Err(error_response(StatusCode::NOT_FOUND, "not found"));
-        }
-        if config_callback.capability.mode() != CapabilityMode::Off
-            && (request.headers().get_all("host").iter().count() != 1
+        let capability_mode = config_callback.capability.mode();
+        if capability_mode != CapabilityMode::Off {
+            if capability_mode == CapabilityMode::Required
+                && request.headers().contains_key("sec-websocket-protocol")
+            {
+                return Err(error_response(StatusCode::NOT_FOUND, "not found"));
+            }
+            if request.headers().get_all("host").iter().count() != 1
                 || request
                     .headers()
                     .get_all("sec-websocket-key")
                     .iter()
                     .count()
-                    != 1)
-        {
-            return Err(error_response(StatusCode::NOT_FOUND, "not found"));
-        }
-        let capability_values: Vec<&[u8]> = request
-            .headers()
-            .get_all(config_callback.capability.header_name())
-            .iter()
-            .map(|value| value.as_bytes())
-            .collect();
-        let capability_request = CapabilityRequest {
-            host: request
-                .headers()
-                .get("host")
-                .and_then(|value| value.to_str().ok())
-                .unwrap_or(""),
-            raw_request_target: if request.uri().scheme().is_none()
-                && request.uri().authority().is_none()
+                    != 1
             {
-                request
-                    .uri()
-                    .path_and_query()
-                    .map(|value| value.as_str())
-                    .unwrap_or_else(|| request.uri().path())
-            } else {
-                ""
-            },
-            sec_websocket_key: request
+                return Err(error_response(StatusCode::NOT_FOUND, "not found"));
+            }
+            let capability_values: Vec<&[u8]> = request
                 .headers()
-                .get("sec-websocket-key")
-                .and_then(|value| value.to_str().ok())
-                .unwrap_or(""),
-            has_early_data: request.headers().contains_key("sec-websocket-protocol"),
-        };
-        if let Err(reason) = config_callback.capability.validate(
-            &capability_values,
-            &capability_request,
-            unix_time_now(),
-            config_callback.max_header_bytes,
-        ) {
-            debug!(reason = reason.as_str(), "capability token rejected");
-            return Err(error_response(StatusCode::NOT_FOUND, "not found"));
+                .get_all(config_callback.capability.header_name())
+                .iter()
+                .map(|value| value.as_bytes())
+                .collect();
+            let capability_request = CapabilityRequest {
+                host: request
+                    .headers()
+                    .get("host")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or(""),
+                raw_request_target: if request.uri().scheme().is_none()
+                    && request.uri().authority().is_none()
+                {
+                    request
+                        .uri()
+                        .path_and_query()
+                        .map(|value| value.as_str())
+                        .unwrap_or_else(|| request.uri().path())
+                } else {
+                    ""
+                },
+                sec_websocket_key: request
+                    .headers()
+                    .get("sec-websocket-key")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or(""),
+                has_early_data: request.headers().contains_key("sec-websocket-protocol"),
+            };
+            if let Err(reason) = config_callback.capability.validate(
+                &capability_values,
+                &capability_request,
+                unix_time_now(),
+                config_callback.max_header_bytes,
+            ) {
+                debug!(reason = reason.as_str(), "capability token rejected");
+                return Err(error_response(StatusCode::NOT_FOUND, "not found"));
+            }
         }
         let early_header = request
             .headers()
@@ -484,8 +488,8 @@ where
     .await
     .map_err(|_| anyhow!("websocket handshake timeout"))?
     .map_err(|error| anyhow!("websocket handshake failed: {error}"))?;
-    let captured = capture.lock();
-    let early = captured.early_data.clone();
+    let mut captured = capture.lock();
+    let early = captured.early_data.take();
     let client_ip = captured.client_ip.unwrap_or(peer_ip);
     Ok((ws, early, client_ip))
 }
@@ -616,15 +620,13 @@ fn error_response(status: StatusCode, message: &str) -> ErrorResponse {
 }
 
 fn is_valid_http_host(request: &str, config: &str) -> bool {
-    let request = request.to_ascii_lowercase();
-    let config = config.to_ascii_lowercase();
     if request.contains(':') {
         match request.rsplit_once(':') {
-            Some((host, _)) => host == config,
+            Some((host, _)) => host.eq_ignore_ascii_case(config),
             None => false,
         }
     } else {
-        request == config
+        request.eq_ignore_ascii_case(config)
     }
 }
 

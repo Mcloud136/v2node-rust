@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, anyhow, bail};
-use arc_swap::ArcSwap;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use parking_lot::Mutex;
 use rustls::{
     ServerConfig,
@@ -50,7 +50,7 @@ impl CertSource {
 }
 
 struct DynamicCertResolver {
-    cert: ArcSwap<Option<Arc<CertifiedKey>>>,
+    cert: ArcSwapOption<CertifiedKey>,
     server_names: ArcSwap<Vec<String>>,
     reject_unknown_sni: AtomicBool,
 }
@@ -66,7 +66,7 @@ impl std::fmt::Debug for DynamicCertResolver {
 impl DynamicCertResolver {
     fn new() -> Self {
         Self {
-            cert: ArcSwap::from_pointee(None),
+            cert: ArcSwapOption::empty(),
             server_names: ArcSwap::from_pointee(Vec::new()),
             reject_unknown_sni: AtomicBool::new(false),
         }
@@ -75,8 +75,7 @@ impl DynamicCertResolver {
 
 impl ResolvesServerCert for DynamicCertResolver {
     fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        let cert = self.cert.load_full();
-        let cert = cert.as_ref().clone()?;
+        let cert = self.cert.load_full()?;
         let names = self.server_names.load();
         if self.reject_unknown_sni.load(Ordering::Relaxed) && !names.is_empty() {
             let sni = client_hello.server_name()?;
@@ -91,7 +90,7 @@ impl ResolvesServerCert for DynamicCertResolver {
 #[derive(Clone)]
 pub struct TlsManager {
     resolver: Arc<DynamicCertResolver>,
-    server_config: Arc<ArcSwap<Option<Arc<ServerConfig>>>>,
+    server_config: Arc<ArcSwapOption<ServerConfig>>,
     source: Arc<Mutex<Option<CertSource>>>,
     last_hash: Arc<Mutex<Option<[u8; 32]>>>,
 }
@@ -101,7 +100,7 @@ impl TlsManager {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         Self {
             resolver: Arc::new(DynamicCertResolver::new()),
-            server_config: Arc::new(ArcSwap::from_pointee(None)),
+            server_config: Arc::new(ArcSwapOption::empty()),
             source: Arc::new(Mutex::new(None)),
             last_hash: Arc::new(Mutex::new(None)),
         }
@@ -219,7 +218,7 @@ impl TlsManager {
         source: CertSource,
     ) -> Result<()> {
         let certified = parse_certified_key(cert_pem, key_pem)?;
-        self.resolver.cert.store(Arc::new(Some(certified)));
+        self.resolver.cert.store(Some(certified));
         self.resolver
             .server_names
             .store(Arc::new(tls.effective_server_names()));
@@ -227,7 +226,7 @@ impl TlsManager {
             .reject_unknown_sni
             .store(tls.reject_unknown_sni(), Ordering::Relaxed);
         let server_config = self.build_server_config(runtime)?;
-        self.server_config.store(Arc::new(Some(server_config)));
+        self.server_config.store(Some(server_config));
         *self.source.lock() = Some(source);
         *self.last_hash.lock() = Some(hash_files(cert_pem, key_pem));
         Ok(())
@@ -267,11 +266,7 @@ impl TlsManager {
     }
 
     pub fn acceptor(&self) -> Option<TlsAcceptor> {
-        self.server_config
-            .load_full()
-            .as_ref()
-            .clone()
-            .map(TlsAcceptor::from)
+        self.server_config.load_full().map(TlsAcceptor::from)
     }
 
     pub fn reload_if_changed(&self) -> Result<bool> {
@@ -287,18 +282,18 @@ impl TlsManager {
             return Ok(false);
         }
         let certified = parse_certified_key(&cert, &key)?;
-        self.resolver.cert.store(Arc::new(Some(certified)));
+        self.resolver.cert.store(Some(certified));
         *self.last_hash.lock() = Some(hash);
         Ok(true)
     }
 
     fn disable(&self) {
-        self.resolver.cert.store(Arc::new(None));
+        self.resolver.cert.store(None);
         self.resolver.server_names.store(Arc::new(Vec::new()));
         self.resolver
             .reject_unknown_sni
             .store(false, Ordering::Relaxed);
-        self.server_config.store(Arc::new(None));
+        self.server_config.store(None);
         *self.source.lock() = None;
         *self.last_hash.lock() = None;
     }
@@ -495,7 +490,7 @@ mod tests {
         let other = manager.build_server_config(&runtime).unwrap();
         assert!(other.ticketer.decrypt(&ticket).is_none());
         // Tampered ciphertext must be rejected, not panic.
-        let mut tampered = ticket.clone();
+        let mut tampered = ticket;
         let last = tampered.len() - 1;
         tampered[last] ^= 0xFF;
         assert!(config.ticketer.decrypt(&tampered).is_none());

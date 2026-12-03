@@ -2,7 +2,10 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -20,7 +23,7 @@ use crate::{
 pub struct XrayRuntime<A: XrayApi> {
     sync: XraySync<A>,
     records: Mutex<HashMap<Uuid, SyncRecord>>,
-    users: Mutex<Vec<UserInfo>>,
+    wanted_users: Mutex<Arc<HashMap<Uuid, i32>>>,
     bridge_port: u16,
     encryption: String,
     inbound_tag: String,
@@ -63,7 +66,7 @@ impl<A: XrayApi> XrayRuntime<A> {
         Self {
             sync: XraySync::new(api),
             records: Mutex::new(HashMap::new()),
-            users: Mutex::new(Vec::new()),
+            wanted_users: Mutex::new(Arc::new(HashMap::new())),
             bridge_port,
             encryption,
             inbound_tag,
@@ -74,17 +77,12 @@ impl<A: XrayApi> XrayRuntime<A> {
     /// Replay the last panel user set without waiting for an etag change, so a
     /// restarted Xray sidecar is rebuilt on the next poll.
     pub async fn reconcile(&self) -> Result<()> {
-        let users = self.users.lock().await.clone();
-        self.sync_users(&users).await
+        let wanted = self.wanted_users.lock().await.clone();
+        self.sync_wanted(wanted).await
     }
 
     pub async fn sync_users(&self, users: &[UserInfo]) -> Result<()> {
-        *self.users.lock().await = users.to_vec();
-        let generation = self
-            .generation
-            .fetch_add(1, Ordering::Relaxed)
-            .saturating_add(1);
-        let mut wanted: HashMap<Uuid, i32> = HashMap::new();
+        let mut wanted: HashMap<Uuid, i32> = HashMap::with_capacity(users.len());
         for user in users {
             let Ok(uuid) = Uuid::parse_str(&user.uuid) else {
                 warn!(user = user.id, "skip xray sync for invalid user uuid");
@@ -92,6 +90,15 @@ impl<A: XrayApi> XrayRuntime<A> {
             };
             wanted.insert(uuid, user.id);
         }
+        self.sync_wanted(Arc::new(wanted)).await
+    }
+
+    async fn sync_wanted(&self, wanted: Arc<HashMap<Uuid, i32>>) -> Result<()> {
+        *self.wanted_users.lock().await = Arc::clone(&wanted);
+        let generation = self
+            .generation
+            .fetch_add(1, Ordering::Relaxed)
+            .saturating_add(1);
 
         let mut records = self.records.lock().await;
         self.rebuild_if_needed(&mut records, &wanted).await?;
@@ -109,7 +116,18 @@ impl<A: XrayApi> XrayRuntime<A> {
             }
         }
 
-        for (uuid, user_id) in wanted {
+        let dirty = records.len() != wanted.len()
+            || records.iter().any(|(uuid, record)| {
+                wanted
+                    .get(uuid)
+                    .is_none_or(|user_id| *user_id != record.user_id)
+                    || record.state != SyncState::Active
+            });
+        if !dirty {
+            return Ok(());
+        }
+
+        for (&uuid, &user_id) in wanted.iter() {
             let record = records
                 .entry(uuid)
                 .or_insert_with(|| SyncRecord::new(user_id));
@@ -124,7 +142,7 @@ impl<A: XrayApi> XrayRuntime<A> {
                 user_id,
                 uuid,
                 bridge_port: self.bridge_port,
-                encryption: self.encryption.clone(),
+                encryption: &self.encryption,
             };
             self.sync
                 .ensure_user(record, &spec, generation)

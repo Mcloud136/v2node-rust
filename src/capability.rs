@@ -605,7 +605,8 @@ impl CapabilityValidator {
         let mut mac = Hmac::<Sha256>::new_from_slice(&key.secret)
             .map_err(|_| CapabilityRejectReason::Authentication)?;
         mac.update(MAC_DOMAIN);
-        mac.update(format!("v1.{}", parsed.payload_b64).as_bytes());
+        mac.update(b"v1.");
+        mac.update(parsed.payload_b64.as_bytes());
         mac.verify_slice(&parsed.mac_bytes)
             .map_err(|_| CapabilityRejectReason::Authentication)?;
 
@@ -624,11 +625,10 @@ impl CapabilityValidator {
     }
 
     fn key_for_kid(&self, kid: &str) -> Result<&Key, CapabilityRejectReason> {
-        if self.current.as_ref().is_some_and(|key| key.kid == kid) {
-            return self
-                .current
-                .as_ref()
-                .ok_or(CapabilityRejectReason::UnknownKey);
+        if let Some(key) = self.current.as_ref()
+            && key.kid == kid
+        {
+            return Ok(key);
         }
         self.previous
             .as_ref()

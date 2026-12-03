@@ -756,20 +756,23 @@ impl TrafficReporter {
             }
             self.batches[index].state = SpoolState::Sending;
             self.write_spool();
-            let entries = self.batches[index].entries.clone();
             let batch_id = self.batches[index].batch_id.clone();
-            let traffic: Vec<UserTraffic> = entries
-                .iter()
-                .map(|entry| UserTraffic {
-                    uid: entry.uid,
-                    upload: entry.upload,
-                    download: entry.download,
-                })
-                .collect();
-            let total = entries
-                .iter()
-                .map(|entry| entry.upload.saturating_add(entry.download))
-                .fold(0i64, i64::saturating_add);
+            let (traffic, total) = {
+                let entries = &self.batches[index].entries;
+                let traffic: Vec<UserTraffic> = entries
+                    .iter()
+                    .map(|entry| UserTraffic {
+                        uid: entry.uid,
+                        upload: entry.upload,
+                        download: entry.download,
+                    })
+                    .collect();
+                let total = entries
+                    .iter()
+                    .map(|entry| entry.upload.saturating_add(entry.download))
+                    .fold(0i64, i64::saturating_add);
+                (traffic, total)
+            };
             let batch_id_arg = self.idempotency.then_some(batch_id.as_str());
             match self.client.report_traffic(&traffic, batch_id_arg).await {
                 Ok(()) => {
@@ -894,9 +897,6 @@ fn apply_users(state: &NodeState, users: &[UserInfo]) -> Vec<UserTraffic> {
     }
     for (uuid, _) in &diff.modified {
         state.limiter.reset_bucket(uuid);
-    }
-    for (uuid, _) in &diff.added {
-        state.counters.storage(*uuid);
     }
     final_traffic
 }
@@ -1171,8 +1171,7 @@ async fn report_loop(
                     totals.insert(user.uid, (up + down) as i64);
                     reporter.add(user.uid, up as i64, down as i64);
                 } else {
-                    state.counters.add_up(uuid, up as usize);
-                    state.counters.add_down(uuid, down as usize);
+                    state.counters.restore(uuid, up, down);
                 }
             }
             reporter.deliver().await;
@@ -1487,8 +1486,7 @@ mod tests {
             device_limit: 0,
         };
         assert!(apply_users(&state, &[user]).is_empty());
-        state.counters.add_up(uuid, 10);
-        state.counters.add_down(uuid, 20);
+        state.counters.restore(uuid, 10, 20);
         let traffic = apply_users(&state, &[]);
         assert_eq!(traffic.len(), 1);
         assert_eq!(traffic[0].uid, 7);

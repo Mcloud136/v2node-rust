@@ -55,7 +55,7 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let stream = PrefixedIo::new(stream, early_data.unwrap_or_default());
-    if let Some(encryption) = context.encryption.clone() {
+    if let Some(encryption) = context.encryption.as_ref() {
         let handshake_timeout =
             Duration::from_secs(context.runtime.vless_handshake_timeout_secs.max(1));
         let (app, pump) = timeout(handshake_timeout, encryption.handshake(stream))
@@ -231,8 +231,14 @@ async fn resolve_targets(
     port: u16,
     context: &VlessContext,
 ) -> Result<Vec<SocketAddr>> {
-    let candidates: Vec<SocketAddr> = match address {
-        TargetAddress::Ip(ip) => vec![SocketAddr::new(*ip, port)],
+    let allow_private = context.runtime.allow_private_targets;
+    let mut targets = Vec::new();
+    match address {
+        TargetAddress::Ip(ip) => {
+            if allow_private || is_public_target(*ip) {
+                targets.push(SocketAddr::new(*ip, port));
+            }
+        }
         TargetAddress::Domain(domain) => {
             let addrs = timeout(
                 Duration::from_secs(context.runtime.tcp_connect_timeout_secs),
@@ -240,13 +246,9 @@ async fn resolve_targets(
             )
             .await
             .map_err(|_| anyhow!("DNS lookup timeout for {domain}"))??;
-            addrs.collect()
+            targets.extend(addrs.filter(|target| allow_private || is_public_target(target.ip())));
         }
-    };
-    let targets: Vec<SocketAddr> = candidates
-        .into_iter()
-        .filter(|target| context.runtime.allow_private_targets || is_public_target(target.ip()))
-        .collect();
+    }
     if targets.is_empty() {
         bail!("target {address}:{port} is private or unavailable");
     }
@@ -321,33 +323,32 @@ where
     })?;
     stream.set_nodelay(true).ok();
     let (mut outbound_reader, mut outbound_writer) = stream.into_split();
-    let up_storage = context.state.counters.storage(uuid);
-    let down_storage = context.state.counters.storage(uuid);
-    let activity = Arc::new(Mutex::new(Instant::now()));
+    let storage = context.state.counters.storage(uuid);
+    let idle_secs = context.runtime.connection_idle_timeout_secs;
+    let activity = (idle_secs > 0).then(|| Arc::new(Mutex::new(Instant::now())));
     let up = pump(
         reader,
         &mut outbound_writer,
-        &up_storage,
+        storage.as_ref(),
         Direction::Up,
         bucket.as_deref(),
         &token,
         context.runtime.relay_buffer_size,
-        &activity,
+        activity.as_deref(),
     );
     let down = pump(
         &mut outbound_reader,
         writer,
-        &down_storage,
+        storage.as_ref(),
         Direction::Down,
         bucket.as_deref(),
         &token,
         context.runtime.relay_buffer_size,
-        &activity,
+        activity.as_deref(),
     );
-    let idle_secs = context.runtime.connection_idle_timeout_secs;
-    let watchdog_activity = activity.clone();
-    let watchdog_token = token.clone();
-    let watchdog = (idle_secs > 0).then(|| {
+    let watchdog = activity.as_ref().map(|watchdog_activity| {
+        let watchdog_activity = Arc::clone(watchdog_activity);
+        let watchdog_token = token.clone();
         tokio::spawn(async move {
             let interval = Duration::from_secs((idle_secs / 2).clamp(1, 30));
             loop {
@@ -413,7 +414,7 @@ async fn pump<R, W>(
     bucket: Option<&RateBucket>,
     token: &CancellationToken,
     buffer_size: usize,
-    activity: &Arc<Mutex<Instant>>,
+    activity: Option<&Mutex<Instant>>,
 ) -> Result<PumpEnd>
 where
     R: AsyncRead + Unpin,
@@ -434,7 +435,9 @@ where
                 }
             }
         };
-        if let Ok(mut last) = activity.lock() {
+        if let Some(activity) = activity
+            && let Ok(mut last) = activity.lock()
+        {
             *last = Instant::now();
         }
         if let Some(bucket) = bucket {
@@ -692,11 +695,11 @@ async fn udp_down<W>(
 where
     W: AsyncWrite + Unpin,
 {
-    let mut buffer = vec![0u8; 65535];
+    let mut buffer = vec![0u8; 65537];
     loop {
         let read = tokio::select! {
             () = token.cancelled() => return Ok(()),
-            result = session.socket.recv(&mut buffer) => {
+            result = session.socket.recv(&mut buffer[2..]) => {
                 result.map_err(|error| {
                     udp_fail(
                         session.uid,
@@ -717,10 +720,9 @@ where
         }
         debug!(user = session.uid, target = %session.target, phase = "down_packet", read, "UDP packet received");
         storage.down.fetch_add(read as u64, Ordering::Relaxed);
-        let length = (read.min(u16::MAX as usize) as u16).to_be_bytes();
+        buffer[..2].copy_from_slice(&(read as u16).to_be_bytes());
         let write = async {
-            writer.write_all(&length).await?;
-            writer.write_all(&buffer[..read]).await?;
+            writer.write_all(&buffer[..2 + read]).await?;
             writer.flush().await
         };
         timeout(session.write_timeout, write)

@@ -171,15 +171,15 @@ impl SyncRecord {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct UserSpec {
+#[derive(Debug, Clone, Copy)]
+pub struct UserSpec<'a> {
     pub user_id: i32,
     pub uuid: Uuid,
     pub bridge_port: u16,
-    pub encryption: String,
+    pub encryption: &'a str,
 }
 
-impl UserSpec {
+impl UserSpec<'_> {
     #[must_use]
     pub fn record(&self) -> SyncRecord {
         SyncRecord::new(self.user_id)
@@ -229,7 +229,7 @@ impl<A: XrayApi> XraySync<A> {
     pub async fn ensure_user(
         &self,
         record: &mut SyncRecord,
-        spec: &UserSpec,
+        spec: &UserSpec<'_>,
         generation: u64,
     ) -> anyhow::Result<()> {
         match record.state {
@@ -258,7 +258,7 @@ impl<A: XrayApi> XraySync<A> {
     async fn ensure_user_steps(
         &self,
         record: &mut SyncRecord,
-        spec: &UserSpec,
+        spec: &UserSpec<'_>,
     ) -> anyhow::Result<()> {
         if !record.outbound {
             self.api
@@ -266,7 +266,7 @@ impl<A: XrayApi> XraySync<A> {
                     &record.outbound_tag(),
                     spec.uuid,
                     spec.bridge_port,
-                    &spec.encryption,
+                    spec.encryption,
                 )
                 .await?;
             record.mark_object(SyncObject::Outbound, true)?;
@@ -511,12 +511,12 @@ mod tests {
         }
     }
 
-    fn spec() -> UserSpec {
+    fn spec() -> UserSpec<'static> {
         UserSpec {
             user_id: 7,
             uuid: Uuid::nil(),
             bridge_port: 21011,
-            encryption: "mlkem768x25519plus.native.1rtt.test".to_owned(),
+            encryption: "mlkem768x25519plus.native.1rtt.test",
         }
     }
 

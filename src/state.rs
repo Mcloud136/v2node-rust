@@ -13,7 +13,7 @@ use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct UserEntry {
     pub uid: i32,
     pub speed_limit: i32,
@@ -38,7 +38,7 @@ impl UserStore {
     }
 
     pub fn get(&self, uuid: &Uuid) -> Option<UserEntry> {
-        self.users.get(uuid).map(|entry| entry.clone())
+        self.users.get(uuid).map(|entry| *entry)
     }
 
     pub fn len(&self) -> usize {
@@ -51,7 +51,7 @@ impl UserStore {
         let existing: Vec<(Uuid, UserEntry)> = self
             .users
             .iter()
-            .map(|entry| (*entry.key(), entry.value().clone()))
+            .map(|entry| (*entry.key(), *entry.value()))
             .collect();
         for (uuid, old) in existing {
             match incoming.get(&uuid) {
@@ -64,15 +64,15 @@ impl UserStore {
                         || new.speed_limit != old.speed_limit
                         || new.device_limit != old.device_limit =>
                 {
-                    self.users.insert(uuid, new.clone());
-                    diff.modified.push((uuid, new.clone()));
+                    self.users.insert(uuid, *new);
+                    diff.modified.push((uuid, *new));
                 }
                 Some(_) => {}
             }
         }
         for (uuid, entry) in incoming {
             if !self.users.contains_key(&uuid) {
-                self.users.insert(uuid, entry.clone());
+                self.users.insert(uuid, entry);
                 diff.added.push((uuid, entry));
             }
         }
@@ -82,7 +82,7 @@ impl UserStore {
     pub fn all(&self) -> Vec<(Uuid, UserEntry)> {
         self.users
             .iter()
-            .map(|entry| (*entry.key(), entry.value().clone()))
+            .map(|entry| (*entry.key(), *entry.value()))
             .collect()
     }
 }
@@ -119,16 +119,10 @@ impl TrafficCounters {
             .clone()
     }
 
-    pub fn add_up(&self, uuid: Uuid, bytes: usize) {
-        self.storage(uuid)
-            .up
-            .fetch_add(bytes as u64, Ordering::Relaxed);
-    }
-
-    pub fn add_down(&self, uuid: Uuid, bytes: usize) {
-        self.storage(uuid)
-            .down
-            .fetch_add(bytes as u64, Ordering::Relaxed);
+    pub fn restore(&self, uuid: Uuid, up: u64, down: u64) {
+        let storage = self.storage(uuid);
+        storage.up.fetch_add(up, Ordering::Relaxed);
+        storage.down.fetch_add(down, Ordering::Relaxed);
     }
 
     pub fn take(&self, uuid: &Uuid) -> (u64, u64) {
@@ -281,17 +275,22 @@ impl Limiter {
                 .value()
                 .clone();
             let _guard = lock.lock();
-            let Some(entry) = self.online.get(&uuid) else {
-                continue;
-            };
-            let ips: Vec<IpAddr> = entry.iter().map(|ip| *ip.key()).collect();
-            for ip in &ips {
-                if let Some(uid) = entry.get(ip) {
-                    previous.insert(*ip, *uid);
+            let ips = {
+                let Some(entry) = self.online.get(&uuid) else {
+                    continue;
+                };
+                let ips: Vec<IpAddr> = entry.iter().map(|ip| *ip.key()).collect();
+                for ip in &ips {
+                    if let Some(uid) = entry.get(ip) {
+                        previous.insert(*ip, *uid);
+                    }
                 }
-            }
-            entry.clear();
-            if !ips.is_empty() {
+                entry.clear();
+                ips
+            };
+            if ips.is_empty() {
+                self.online.remove_if(&uuid, |_, online| online.is_empty());
+            } else {
                 result.push((uuid, ips));
             }
         }
@@ -341,7 +340,7 @@ impl LinkManager {
     }
 
     pub fn close_user(&self, uuid: &Uuid) {
-        if let Some(user_links) = self.links.get(uuid) {
+        if let Some((_, user_links)) = self.links.remove(uuid) {
             for entry in user_links.iter() {
                 entry.value().token.cancel();
             }
@@ -430,12 +429,12 @@ mod tests {
             speed_limit: 100,
             device_limit: 2,
         };
-        let diff = store.apply(vec![(uuid, entry.clone())]);
+        let diff = store.apply(vec![(uuid, entry)]);
         assert_eq!(diff.added.len(), 1);
         assert_eq!(store.len(), 1);
         let modified = UserEntry {
             speed_limit: 200,
-            ..entry.clone()
+            ..entry
         };
         let diff = store.apply(vec![(uuid, modified)]);
         assert_eq!(diff.modified.len(), 1);
@@ -467,6 +466,29 @@ mod tests {
         let links = Arc::new(LinkManager::new());
         let uuid = Uuid::new_v4();
         let registration = links.register(uuid, CancellationToken::new(), None);
+        assert!(links.active_online().is_empty());
+        drop(registration);
+    }
+
+    #[test]
+    fn take_online_removes_empty_entries() {
+        let limiter = Limiter::new();
+        let uuid = Uuid::new_v4();
+        assert!(limiter.check_and_register(uuid, 1, "203.0.113.7".parse().unwrap(), 0));
+        assert_eq!(limiter.take_online().len(), 1);
+        assert!(limiter.take_online().is_empty());
+        assert!(limiter.online.is_empty());
+    }
+
+    #[test]
+    fn close_user_removes_link_entry() {
+        let links = Arc::new(LinkManager::new());
+        let uuid = Uuid::new_v4();
+        let ip: IpAddr = "203.0.113.7".parse().unwrap();
+        let registration = links.register(uuid, CancellationToken::new(), Some(ip));
+        assert!(links.has_ip(uuid, ip));
+        links.close_user(&uuid);
+        assert!(links.links.is_empty());
         assert!(links.active_online().is_empty());
         drop(registration);
     }

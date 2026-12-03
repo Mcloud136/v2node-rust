@@ -581,6 +581,7 @@ pub struct PanelClient {
     http: Client,
     base_url: String,
     node_id: i32,
+    node_id_query: String,
     token: String,
     retry_count: usize,
     retry_backoff: Duration,
@@ -604,6 +605,7 @@ impl PanelClient {
             http,
             base_url: node.api_host.trim_end_matches('/').to_owned(),
             node_id: node.node_id,
+            node_id_query: node.node_id.to_string(),
             token: node.api_key.clone(),
             retry_count: node.effective_retry(runtime),
             retry_backoff: Duration::from_millis(runtime.panel_retry_backoff_ms),
@@ -620,9 +622,9 @@ impl PanelClient {
 
     fn with_query(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         request.query(&[
-            ("node_type", "v2node".to_owned()),
-            ("node_id", self.node_id.to_string()),
-            ("token", self.token.clone()),
+            ("node_type", "v2node"),
+            ("node_id", self.node_id_query.as_str()),
+            ("token", self.token.as_str()),
         ])
     }
 
@@ -863,12 +865,10 @@ fn decode_msgpack_users(bytes: &[u8]) -> Result<Vec<UserInfo>> {
 }
 
 fn decode_json_users(bytes: &[u8]) -> Result<Vec<UserInfo>> {
-    let value: serde_json::Value =
-        serde_json::from_slice(bytes).context("decode JSON user list")?;
-    if value.is_array() {
-        return serde_json::from_value::<Vec<UserInfo>>(value).context("decode JSON user array");
+    if bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'[') {
+        return serde_json::from_slice::<Vec<UserInfo>>(bytes).context("decode JSON user array");
     }
-    serde_json::from_value::<UserListBody>(value)
+    serde_json::from_slice::<UserListBody>(bytes)
         .map(|body| body.users)
         .context("decode JSON user object")
 }
@@ -1189,10 +1189,10 @@ mod tests {
         .unwrap();
         assert_eq!(decode_json_users(&json).unwrap().len(), 1);
 
-        let msgpack = rmp_serde::to_vec(&UserListBody {
-            users: users.clone(),
-        })
-        .unwrap();
+        let array = serde_json::to_vec(&users).unwrap();
+        assert_eq!(decode_json_users(&array).unwrap().len(), 1);
+
+        let msgpack = rmp_serde::to_vec(&UserListBody { users }).unwrap();
         assert_eq!(decode_msgpack_users(&msgpack).unwrap().len(), 1);
     }
 }

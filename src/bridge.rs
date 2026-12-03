@@ -109,6 +109,7 @@ impl BridgeListener {
                         tokio::spawn(async move {
                             let _permit = permit;
                             let mut stream = stream;
+                            stream.set_nodelay(true).ok();
                             let (client_ip, report_online) = if fallback {
                                 match read_proxy_v2(&mut stream).await {
                                     Ok(ip) if is_public_client_ip(ip) => (ip, true),
@@ -184,11 +185,14 @@ where
     if length > PROXY_V2_MAX_PAYLOAD {
         bail!("PROXY v2 payload too large: {length}");
     }
-    let mut payload = vec![0u8; length];
-    timeout(PROXY_V2_HEADER_TIMEOUT, reader.read_exact(&mut payload))
-        .await
-        .map_err(|_| anyhow!("PROXY v2 payload timeout"))?
-        .context("read PROXY v2 payload")?;
+    let mut payload = [0u8; PROXY_V2_MAX_PAYLOAD];
+    timeout(
+        PROXY_V2_HEADER_TIMEOUT,
+        reader.read_exact(&mut payload[..length]),
+    )
+    .await
+    .map_err(|_| anyhow!("PROXY v2 payload timeout"))?
+    .context("read PROXY v2 payload")?;
     match family_protocol >> 4 {
         1 if length >= 12 => Ok(IpAddr::V4(Ipv4Addr::new(
             payload[0], payload[1], payload[2], payload[3],

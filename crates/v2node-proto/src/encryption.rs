@@ -309,6 +309,43 @@ impl AeadState {
         buf.truncate(len);
         Ok(buf)
     }
+
+    fn open_in_place(&mut self, buffer: &mut [u8], aad: &[u8]) -> Result<usize> {
+        self.increment();
+        let key = match &self.cipher {
+            AeadCipher::Aes(k) | AeadCipher::ChaCha(k) => k,
+        };
+        let nonce = ring::aead::Nonce::assume_unique_for_key(self.nonce);
+        key.open_in_place(nonce, ring::aead::Aad::from(aad), buffer)
+            .map(|plain| plain.len())
+            .map_err(|_| anyhow!("AEAD open"))
+    }
+
+    fn seal_in_place_separate_tag(
+        &mut self,
+        plaintext: &mut [u8],
+        aad: &[u8],
+    ) -> Result<ring::aead::Tag> {
+        self.increment();
+        let key = match &self.cipher {
+            AeadCipher::Aes(k) | AeadCipher::ChaCha(k) => k,
+        };
+        let nonce = ring::aead::Nonce::assume_unique_for_key(self.nonce);
+        key.seal_in_place_separate_tag(nonce, ring::aead::Aad::from(aad), plaintext)
+            .map_err(|_| anyhow!("AEAD seal"))
+    }
+
+    fn seal_zeroed(&mut self, length: usize, aad: &[u8]) -> Result<Vec<u8>> {
+        self.increment();
+        let key = match &self.cipher {
+            AeadCipher::Aes(k) | AeadCipher::ChaCha(k) => k,
+        };
+        let mut buffer = vec![0u8; length];
+        let nonce = ring::aead::Nonce::assume_unique_for_key(self.nonce);
+        key.seal_in_place_append_tag(nonce, ring::aead::Aad::from(aad), &mut buffer)
+            .map_err(|_| anyhow!("AEAD seal"))?;
+        Ok(buffer)
+    }
 }
 
 type Aes256Ctr = Ctr128BE<aes::Aes256>;
@@ -578,7 +615,7 @@ impl EncryptionServer {
         let encrypted_ticket = aead.seal(&ticket, &[])?;
         let padding_length = self.padding.choose_length();
         let padding_length_field = aead.seal(&((padding_length - 18) as u16).to_be_bytes(), &[])?;
-        let padding_payload = aead.seal(&vec![0u8; padding_length - 34], &[])?;
+        let padding_payload = aead.seal_zeroed(padding_length - 34, &[])?;
         let mut server_hello = Vec::with_capacity(1168 + padding_length);
         server_hello.extend_from_slice(&server_pfs_ciphertext);
         server_hello.extend_from_slice(&encrypted_ticket);
@@ -752,7 +789,7 @@ where
     let encrypted_length = nfs_aead.seal(&((pfs_length - 18) as u16).to_be_bytes(), &[])?;
     let encrypted_pfs = nfs_aead.seal(&pfs_public, &[])?;
     let padding_length_field = nfs_aead.seal(&((padding_length - 18) as u16).to_be_bytes(), &[])?;
-    let padding_payload = nfs_aead.seal(&vec![0u8; padding_length - 34], &[])?;
+    let padding_payload = nfs_aead.seal_zeroed(padding_length - 34, &[])?;
 
     let mut client_hello = Vec::new();
     client_hello.extend_from_slice(&iv);
@@ -882,7 +919,7 @@ where
     let (mut app_reader, mut app_writer) = tokio::io::split(pump);
     let join = tokio::spawn(async move {
         let net_to_app = async {
-            let mut net_buffer = BytesMut::with_capacity(capacity);
+            let mut net_buffer = pool_take(capacity);
             let mut net_tmp = pool_take(capacity.max(1024));
             let mut header_plain: Option<[u8; 5]> = None;
             'outer: loop {
@@ -920,22 +957,31 @@ where
                     if net_buffer.len() < end {
                         break;
                     }
-                    let ciphertext = &net_buffer[5..end];
                     header_plain = None;
-                    let Ok(plaintext) = read_aead.open(ciphertext, &header) else {
-                        break 'outer;
+                    let plain_len = {
+                        let ciphertext = &mut net_buffer[5..end];
+                        let Ok(plain_len) = read_aead.open_in_place(ciphertext, &header) else {
+                            break 'outer;
+                        };
+                        plain_len
                     };
-                    if app_writer.write_all(&plaintext).await.is_err() {
+                    if app_writer
+                        .write_all(&net_buffer[5..5 + plain_len])
+                        .await
+                        .is_err()
+                    {
                         break 'outer;
                     }
                     net_buffer.advance(end);
                 }
             }
+            pool_give(net_buffer);
             pool_give(net_tmp);
             let _ = app_writer.shutdown().await;
         };
         let app_to_net = async {
             let mut app_tmp = pool_take(capacity.max(1024));
+            let mut frame_tmp = pool_take(capacity.max(1024) + 64);
             loop {
                 app_tmp.clear();
                 app_tmp.reserve(capacity.max(1024));
@@ -943,31 +989,48 @@ where
                     Ok(0) | Err(_) => break,
                     Ok(read) => read,
                 };
+                frame_tmp.clear();
+                let flush_limit = capacity.max(1024);
                 let mut failed = false;
                 for chunk in app_tmp[..read].chunks(8192) {
+                    let frame_len = 5 + chunk.len() + 16;
+                    if !frame_tmp.is_empty() && frame_tmp.len() + frame_len > flush_limit {
+                        if net_writer.write_all(&frame_tmp).await.is_err() {
+                            failed = true;
+                            break;
+                        }
+                        frame_tmp.clear();
+                    }
                     let length = chunk.len() + 16;
                     let mut header = [23u8, 3, 3, (length >> 8) as u8, length as u8];
-                    let Ok(ciphertext) = write_aead.seal(chunk, &header) else {
+                    let start = frame_tmp.len();
+                    frame_tmp.reserve(frame_len);
+                    frame_tmp.extend_from_slice(&header);
+                    frame_tmp.extend_from_slice(chunk);
+                    let Ok(tag) =
+                        write_aead.seal_in_place_separate_tag(&mut frame_tmp[start + 5..], &header)
+                    else {
                         failed = true;
                         break;
                     };
                     if let Some(xor) = write_header_xor.as_mut() {
                         xor.apply(&mut header);
+                        frame_tmp[start..start + 5].copy_from_slice(&header);
                     }
-                    if net_writer.write_all(&header).await.is_err() {
-                        failed = true;
-                        break;
-                    }
-                    if net_writer.write_all(&ciphertext).await.is_err() {
-                        failed = true;
-                        break;
-                    }
+                    frame_tmp.extend_from_slice(tag.as_ref());
+                }
+                if !failed
+                    && !frame_tmp.is_empty()
+                    && net_writer.write_all(&frame_tmp).await.is_err()
+                {
+                    failed = true;
                 }
                 if failed {
                     break;
                 }
             }
             pool_give(app_tmp);
+            pool_give(frame_tmp);
             let _ = net_writer.shutdown().await;
         };
         tokio::pin!(net_to_app, app_to_net);
@@ -1025,6 +1088,19 @@ mod tests {
         let mut opener = AeadState::new(b"ctx", b"key", CipherKind::ChaCha).unwrap();
         let ciphertext = sealer.seal(b"hello", b"aad").unwrap();
         assert_eq!(opener.open(&ciphertext, b"aad").unwrap(), b"hello");
+    }
+
+    #[tokio::test]
+    async fn aead_in_place_matches_seal_open() {
+        let mut sealer = AeadState::new(b"ctx", b"key", CipherKind::Aes).unwrap();
+        let mut opener = AeadState::new(b"ctx", b"key", CipherKind::Aes).unwrap();
+        let mut ciphertext = b"hello".to_vec();
+        let tag = sealer
+            .seal_in_place_separate_tag(&mut ciphertext, b"aad")
+            .unwrap();
+        ciphertext.extend_from_slice(tag.as_ref());
+        let plain_len = opener.open_in_place(&mut ciphertext, b"aad").unwrap();
+        assert_eq!(&ciphertext[..plain_len], b"hello");
     }
 
     #[tokio::test]

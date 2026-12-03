@@ -150,7 +150,7 @@ async fn proxy(
     upstream: Arc<http::uri::Authority>,
     marker: HeaderName,
 ) -> Result<Response<ProxyBody>> {
-    let (parts, body) = request.into_parts();
+    let (mut parts, body) = request.into_parts();
     let client_ip = parts
         .headers
         .get("cf-connecting-ip")
@@ -159,7 +159,7 @@ async fn proxy(
         .filter(|ip| is_public_client_ip(*ip))
         .ok_or_else(|| anyhow!("missing or invalid CF-Connecting-IP"))?;
 
-    let headers = sanitized_headers(&parts.headers, marker, client_ip)?;
+    sanitize_headers(&mut parts.headers, marker, client_ip)?;
     let path = parts
         .uri
         .path_and_query()
@@ -171,47 +171,56 @@ async fn proxy(
         .path_and_query(path)
         .build()
         .context("build upstream URI")?;
-    let mut builder = Request::builder().method(parts.method).uri(uri);
-    for (name, value) in &headers {
-        builder = builder.header(name, value);
-    }
-    let upstream_request = builder
+    let mut upstream_request = Request::builder()
+        .method(parts.method)
+        .uri(uri)
         .body(box_body(body))
         .context("build upstream request")?;
+    *upstream_request.headers_mut() = parts.headers;
     let response = client
         .request(upstream_request)
         .await
         .context("upstream XHTTP request")?;
-    let (parts, body) = response.into_parts();
-    let mut builder = Response::builder().status(parts.status);
-    for (name, value) in &parts.headers {
-        if !is_hop_by_hop(name) {
-            builder = builder.header(name, value);
-        }
-    }
-    builder
+    let (mut parts, body) = response.into_parts();
+    retain_end_to_end(&mut parts.headers);
+    let mut downstream = Response::builder()
+        .status(parts.status)
         .body(box_body(body))
-        .context("build downstream response")
+        .context("build downstream response")?;
+    *downstream.headers_mut() = parts.headers;
+    Ok(downstream)
 }
 
-fn sanitized_headers(
-    source: &HeaderMap,
-    marker: HeaderName,
-    client_ip: IpAddr,
-) -> Result<HeaderMap> {
-    let mut headers = HeaderMap::new();
-    for (name, value) in source {
-        if is_hop_by_hop(name) || name == header::HOST || is_forwarding_header(name) {
+fn sanitize_headers(headers: &mut HeaderMap, marker: HeaderName, client_ip: IpAddr) -> Result<()> {
+    let mut kept = HeaderMap::new();
+    for (name, value) in headers.drain() {
+        let Some(name) = name else {
             continue;
+        };
+        if !is_hop_by_hop(&name) && name != header::HOST && !is_forwarding_header(&name) {
+            kept.append(name, value);
         }
-        headers.append(name.clone(), value.clone());
     }
-    headers.insert(
+    kept.insert(
         HeaderName::from_static("x-forwarded-for"),
         HeaderValue::from_str(&client_ip.to_string()).context("encode client IP")?,
     );
-    headers.insert(marker, HeaderValue::from_static("1"));
-    Ok(headers)
+    kept.insert(marker, HeaderValue::from_static("1"));
+    *headers = kept;
+    Ok(())
+}
+
+fn retain_end_to_end(headers: &mut HeaderMap) {
+    let mut kept = HeaderMap::new();
+    for (name, value) in headers.drain() {
+        let Some(name) = name else {
+            continue;
+        };
+        if !is_hop_by_hop(&name) {
+            kept.append(name, value);
+        }
+    }
+    *headers = kept;
 }
 
 fn load_marker(marker: Option<String>, marker_file: Option<PathBuf>) -> Result<HeaderName> {
@@ -360,8 +369,9 @@ mod tests {
             HeaderValue::from_static("keep"),
         );
         let marker = HeaderName::from_static("x-wxmuma-edge-trusted");
-        let headers = sanitized_headers(
-            &source,
+        let mut headers = source;
+        sanitize_headers(
+            &mut headers,
             marker.clone(),
             "203.0.113.10".parse().expect("test ip"),
         )
