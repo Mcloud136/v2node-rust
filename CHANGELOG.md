@@ -1,8 +1,10 @@
 # 更新日志
 
-## v0.2.3-rc1 - 2026-12-04
+> 版本策略：功能/优化发布使用正式语义版本号；`-rc` 仅用于漏洞/缺陷修复的候选版本。
 
-服务端热路径优化的候选批次；现有 `v0.2.3` Release 与标签保持不变。
+## v0.2.4 - 2026-12-04
+
+服务端热路径优化的正式版本。版本号从 `0.2.3-rc1` 推进为 `0.2.4`；按版本策略，功能/优化版本直接使用正式版本号，`-rc` 仅用于漏洞/缺陷修复候选。现有 `v0.2.3` Release 与标签保持不变。
 
 ### 性能
 
@@ -10,6 +12,17 @@
 - XHTTP 网关请求/响应头改为原地删除固定头名，不再为每个请求重建整张 `HeaderMap`。
 - 用户表 diff 改为单次 `DashMap::retain`，去掉全量用户拷贝和二次 `contains_key` 扫描。
 - TCP/UDP 空闲检测改为原子毫秒时间戳，去掉每包 `Mutex` 加锁。
+
+### 修复与稳定性（2026-12-04 第二轮评审）
+
+- 流量上报合并批次时按 uid 饱和累加（此前重复 uid 会在面板请求体中被覆盖，导致少计）；`report_traffic` 也做防御性聚合。
+- 连接上限改为 `ConnectionLimiter`（active/max + RAII permit）：缩容立即限制新接入、已有连接不断、释放后严格收敛到新上限；`MaxConnections=0` 仍为不限制。
+- 停机严格有界：停接入 → 中止 poll → `disable_all` 受排水预算约束 → 会话排水 → 强制取消 → 在有界 deadline 内排水流量（每批 `timeout_at`，超时批转为可重试状态）→ 有界 spool flush；多节点并发停止。**SIGTERM 后最长等待 `DrainTimeoutSecs` + 约 2 秒**。
+- 停机前把仍留在内存的 per-user 流量 counters 冲洗进 reporter/spool，关闭“最后一个推送窗口”的计费丢失（`kill -9` 仍可能丢失当前窗口）。
+- 配置热更新中止上报任务时，in-flight `Sending` 批转为 `Unknown` 并按幂等规则同 id 重放（`PushIdempotency=false` 时维持不重放语义）。
+- spool 临时文件从创建起即 0600、rename 后 fsync 父目录、flush 受超时约束。
+- DNS 负缓存区分解析失败与私网拒绝；Xray 用户集对账改为集合比较（同数不同集也会重建）；WS 收到 Close 立即回 Close 并快速收敛；Bridge 热更新不再重绑即可应用 keepalive/上限。
+- 默认值决策：`TcpKeepaliveSecs=60`（0 关闭）与 `DnsCacheTtlSecs=30`（0 关闭）默认开启，均可配置回退；`WsHeartbeatSecs`/`ConnectionIdleTimeoutSecs`/`MaxConnections`/`RelayBufferSize`/`UdpIdleTimeoutSecs` 默认值不变。
 
 ### 验证
 

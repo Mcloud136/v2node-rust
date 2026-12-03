@@ -16,15 +16,17 @@ use arc_swap::ArcSwap;
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
     net::TcpListener,
-    sync::Semaphore,
     task::JoinHandle,
     time::timeout,
 };
-use tokio_util::sync::CancellationToken;
-use tracing::{debug, info};
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
+use tracing::{debug, info, warn};
 use v2node_rust::public_ip::is_public_client_ip;
 
+use v2node_rust::backoff::{AcceptBackoff, LogLimiter};
+
 use crate::{
+    limits::ConnectionLimiter,
     panel::NodeInfo,
     vless::{self, VlessContext},
 };
@@ -35,14 +37,22 @@ const PROXY_V2_SIGNATURE: [u8; 12] = [
 const PROXY_V2_MAX_PAYLOAD: usize = 512;
 const PROXY_V2_HEADER_TIMEOUT: Duration = Duration::from_secs(5);
 
+static ACCEPT_LOG: LogLimiter = LogLimiter::new(Duration::from_secs(5));
+static LIMIT_LOG: LogLimiter = LogLimiter::new(Duration::from_secs(5));
+
 pub struct BridgeConfig {
     pub bind: SocketAddr,
-    pub connection_limit: Option<Arc<Semaphore>>,
+    pub connection_limit: Option<Arc<ConnectionLimiter>>,
     pub fallback: bool,
+    pub tcp_keepalive: Duration,
 }
 
 impl BridgeConfig {
-    pub fn from_node(node: &NodeInfo, connection_limit: Option<Arc<Semaphore>>) -> Result<Self> {
+    pub fn from_node(
+        node: &NodeInfo,
+        connection_limit: Option<Arc<ConnectionLimiter>>,
+        tcp_keepalive: Duration,
+    ) -> Result<Self> {
         let settings = node
             .bridge_settings()
             .ok_or_else(|| anyhow!("network_settings.bridge is required for xhttp"))?;
@@ -53,14 +63,25 @@ impl BridgeConfig {
             bind: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), settings.port),
             connection_limit,
             fallback: settings.fallback,
+            tcp_keepalive,
         })
     }
+}
+
+/// Listener state swapped atomically on hot config updates.
+///
+/// The configuration is part of the state (not captured by the accept loop) so
+/// runtime fields that affect newly accepted sockets, e.g. `tcp_keepalive` or
+/// the connection limiter, apply without rebinding the listener (m5).
+struct BridgeState {
+    config: Arc<BridgeConfig>,
+    context: Arc<VlessContext>,
 }
 
 pub struct BridgeListener {
     #[allow(dead_code)]
     pub local_addr: SocketAddr,
-    state: Arc<ArcSwap<Arc<VlessContext>>>,
+    state: Arc<ArcSwap<BridgeState>>,
     join: JoinHandle<()>,
 }
 
@@ -69,23 +90,37 @@ impl BridgeListener {
         config: Arc<BridgeConfig>,
         context: Arc<VlessContext>,
         cancel: CancellationToken,
+        tracker: TaskTracker,
     ) -> Result<Self> {
         let listener = TcpListener::bind(config.bind)
             .await
             .with_context(|| format!("bind xhttp bridge {}", config.bind))?;
         let local_addr = listener.local_addr().context("get xhttp bridge address")?;
         info!(addr = %local_addr, "XHTTP bridge listener started");
-        let state = Arc::new(ArcSwap::from_pointee(context));
+        let state = Arc::new(ArcSwap::from_pointee(BridgeState { config, context }));
         let accept_state = state.clone();
         let join = tokio::spawn(async move {
+            let mut backoff = AcceptBackoff::new();
             loop {
                 tokio::select! {
                     () = cancel.cancelled() => break,
                     accepted = listener.accept() => {
                         let (stream, peer) = match accepted {
-                            Ok(value) => value,
+                            Ok(value) => {
+                                backoff.reset();
+                                value
+                            }
                             Err(error) => {
-                                debug!(error = %error, "XHTTP bridge accept failed");
+                                // Mirror the WS listener: transient accept errors
+                                // (EMFILE, ECONNABORTED) must not busy-loop.
+                                if let Some(suppressed) = ACCEPT_LOG.allow() {
+                                    warn!(
+                                        error = %error,
+                                        suppressed,
+                                        "XHTTP bridge accept failed; retrying with backoff"
+                                    );
+                                }
+                                tokio::time::sleep(backoff.next_delay()).await;
                                 continue;
                             }
                         };
@@ -93,20 +128,37 @@ impl BridgeListener {
                             debug!(peer = %peer, "XHTTP bridge rejected non-loopback peer");
                             continue;
                         }
+                        // Load the live configuration for every accept: hot
+                        // updates of keepalive / limiter / fallback apply to new
+                        // sockets without a rebind (m5).
+                        let current = accept_state.load_full();
+                        let config = Arc::clone(&current.config);
+                        let context = Arc::clone(&current.context);
+                        if !config.tcp_keepalive.is_zero()
+                            && let Err(error) =
+                                v2node_rust::net::apply_tcp_keepalive(&stream, config.tcp_keepalive)
+                        {
+                            debug!(peer = %peer, error = %error, "tcp keepalive partially applied");
+                        }
                         let permit = match config.connection_limit.as_ref() {
-                            Some(limit) => match Arc::clone(limit).try_acquire_owned() {
-                                Ok(permit) => Some(permit),
-                                Err(_) => {
-                                    debug!("XHTTP bridge connection limit reached");
+                            Some(limit) => match limit.try_acquire() {
+                                Some(permit) => Some(permit),
+                                None => {
+                                    if let Some(suppressed) = LIMIT_LOG.allow() {
+                                        debug!(
+                                            active = limit.active(),
+                                            max = limit.max(),
+                                            suppressed,
+                                            "XHTTP bridge connection limit reached"
+                                        );
+                                    }
                                     continue;
                                 }
                             },
                             None => None,
                         };
-                        let context = accept_state.load_full();
-                        let context = (*context).clone();
                         let fallback = config.fallback;
-                        tokio::spawn(async move {
+                        tracker.spawn(async move {
                             let _permit = permit;
                             let mut stream = stream;
                             stream.set_nodelay(true).ok();
@@ -149,8 +201,8 @@ impl BridgeListener {
         })
     }
 
-    pub fn update(&self, context: Arc<VlessContext>) {
-        self.state.store(Arc::new(context));
+    pub fn update(&self, config: Arc<BridgeConfig>, context: Arc<VlessContext>) {
+        self.state.store(Arc::new(BridgeState { config, context }));
     }
 
     pub async fn wait(self) {
@@ -289,6 +341,57 @@ mod tests {
         bytes[12] = 0x20;
         client.write_all(&bytes).await.unwrap();
         assert!(read_proxy_v2(&mut server).await.is_err());
+    }
+
+    fn test_context() -> Arc<VlessContext> {
+        Arc::new(VlessContext {
+            state: Arc::new(crate::state::NodeState::new()),
+            runtime: Arc::new(crate::config::RuntimeConfig::default()),
+            node: Arc::new(crate::panel::NodeInfo::default()),
+            encryption: None,
+            cancel: CancellationToken::new(),
+            dns: Default::default(),
+        })
+    }
+
+    #[tokio::test]
+    async fn hot_update_swaps_config_without_rebinding() {
+        let config = Arc::new(BridgeConfig {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            connection_limit: Some(Arc::new(ConnectionLimiter::new(2))),
+            fallback: false,
+            tcp_keepalive: Duration::ZERO,
+        });
+        let limiter = config.connection_limit.clone().unwrap();
+        let cancel = CancellationToken::new();
+        let listener =
+            BridgeListener::start(config, test_context(), cancel.clone(), TaskTracker::new())
+                .await
+                .unwrap();
+        let bound_addr = listener.local_addr;
+        assert_eq!(listener.state.load().config.tcp_keepalive, Duration::ZERO);
+
+        let updated = Arc::new(BridgeConfig {
+            bind: bound_addr,
+            connection_limit: Some(limiter.clone()),
+            fallback: false,
+            tcp_keepalive: Duration::from_secs(30),
+        });
+        listener.update(updated, test_context());
+        let current = listener.state.load_full();
+        assert_eq!(
+            current.config.tcp_keepalive,
+            Duration::from_secs(30),
+            "runtime fields must apply to future accepts"
+        );
+        assert!(
+            Arc::ptr_eq(current.config.connection_limit.as_ref().unwrap(), &limiter),
+            "the limiter object must be shared, so no rebind is needed"
+        );
+        // The socket itself was never rebound.
+        assert_eq!(listener.local_addr, bound_addr);
+        cancel.cancel();
+        listener.wait().await;
     }
 
     #[test]

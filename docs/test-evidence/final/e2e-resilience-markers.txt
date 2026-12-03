@@ -1,0 +1,7 @@
+# e2e_resilience final stock root (current script)
+BILLING_OK accepted=1 bytes=20000
+RESILIENCE_E2E_DNS_PASS elapsed_ms=540
+RESILIENCE_E2E_DNS_MODE: iptables
+RESILIENCE_E2E_PASS dns=pass dir=/tmp/v2node-e2e-resilience
+
+# historical note: previous script version without .1 lo alias produced PASS_WITH_SKIP (first=198.18.255.2); fixed in current script

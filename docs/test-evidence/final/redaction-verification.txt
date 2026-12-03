@@ -1,0 +1,5 @@
+# Redaction verification (final2)
+actual node.log UUID-bearing lines: 2
+after script redact: 0
+stock run output UUID lines: 0
+dns=pass run output UUID lines: 0

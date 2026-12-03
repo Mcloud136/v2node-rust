@@ -93,6 +93,11 @@ pub struct TlsManager {
     server_config: Arc<ArcSwapOption<ServerConfig>>,
     source: Arc<Mutex<Option<CertSource>>>,
     last_hash: Arc<Mutex<Option<[u8; 32]>>>,
+    /// Per-node session store, created once and reused across `ServerConfig`
+    /// rebuilds so `apply_node` no longer resets resumption state (P2-7).
+    session_storage: Arc<dyn rustls::server::StoresServerSessions>,
+    /// Per-node ticket keys, created on first use and reused afterwards.
+    ticketer: Arc<Mutex<Option<Arc<dyn rustls::server::ProducesTickets>>>>,
 }
 
 impl TlsManager {
@@ -103,6 +108,8 @@ impl TlsManager {
             server_config: Arc::new(ArcSwapOption::empty()),
             source: Arc::new(Mutex::new(None)),
             last_hash: Arc::new(Mutex::new(None)),
+            session_storage: rustls::server::ServerSessionMemoryCache::new(256),
+            ticketer: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -256,11 +263,22 @@ impl TlsManager {
             .iter()
             .map(|value| value.as_bytes().to_vec())
             .collect();
+        // Reuse the per-node session store across rebuilds.
+        config.session_storage = self.session_storage.clone();
         if runtime.tls_session_resumption {
             // Per-node keys: clients cache tickets by SNI, and each node has its
-            // own server_name, so a shared key would add no hit rate.
-            config.ticketer = rustls::crypto::aws_lc_rs::Ticketer::new()
-                .map_err(|error| anyhow!("build TLS session ticketer: {error}"))?;
+            // own server_name, so a shared key would add no hit rate. The
+            // ticketer is cached so node-config reloads do not invalidate
+            // tickets clients already hold.
+            let mut cached = self.ticketer.lock();
+            if cached.is_none() {
+                let ticketer = rustls::crypto::aws_lc_rs::Ticketer::new()
+                    .map_err(|error| anyhow!("build TLS session ticketer: {error}"))?;
+                *cached = Some(ticketer);
+            }
+            config.ticketer = cached
+                .clone()
+                .ok_or_else(|| anyhow!("TLS session ticketer is unavailable"))?;
         }
         Ok(Arc::new(config))
     }
@@ -486,8 +504,24 @@ mod tests {
             config.ticketer.decrypt(&ticket).expect("ticket decrypts"),
             plain
         );
-        // A foreign key must not decrypt this node's ticket.
-        let other = manager.build_server_config(&runtime).unwrap();
+        // Rebuilding the config for the same node (apply_node) must reuse the
+        // ticketer so tickets already held by clients stay valid.
+        let rebuilt = manager.build_server_config(&runtime).unwrap();
+        assert!(Arc::ptr_eq(&config.ticketer, &rebuilt.ticketer));
+        assert_eq!(
+            rebuilt
+                .ticketer
+                .decrypt(&ticket)
+                .expect("ticket still valid"),
+            plain
+        );
+        assert!(Arc::ptr_eq(
+            &config.session_storage,
+            &rebuilt.session_storage
+        ));
+        // A different manager (another node) must not decrypt this ticket.
+        let other = TlsManager::new();
+        let other = other.build_server_config(&runtime).unwrap();
         assert!(other.ticketer.decrypt(&ticket).is_none());
         // Tampered ciphertext must be rejected, not panic.
         let mut tampered = ticket;

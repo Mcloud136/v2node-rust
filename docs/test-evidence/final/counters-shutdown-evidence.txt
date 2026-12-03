@@ -1,0 +1,24 @@
+# Shutdown counters / SIGTERM / DNS evidence (preconditioned root run)
+
+## node log (redacted)
+2026-12-03T19:06:52.379947Z  INFO v2node_rust: shutdown signal received
+2026-12-03T19:06:54.205977Z  INFO v2node_rust::node: flushed residual traffic counters on shutdown node_id=1 users=1 bytes=200000
+2026-12-03T19:06:54.207749Z  INFO v2node_rust::node: node runtime stopped node_id=1
+2026-12-03T19:06:55.174760Z DEBUG v2node_rust::vless: tcp connect attempt target=198.18.255.1:37949
+2026-12-03T19:06:55.476695Z DEBUG v2node_rust::vless: tcp connect attempt target=198.18.255.2:37949
+2026-12-03T19:06:55.731695Z DEBUG v2node_rust::vless: tcp connect attempt target=198.18.255.1:37949
+2026-12-03T19:06:56.033488Z DEBUG v2node_rust::vless: tcp connect attempt target=198.18.255.2:37949
+2026-12-03T19:06:56.236007Z  INFO v2node_rust: shutdown signal received
+2026-12-03T19:06:56.236847Z  INFO v2node_rust::node: flushed residual traffic counters on shutdown node_id=1 users=1 bytes=59
+2026-12-03T19:06:56.240120Z  INFO v2node_rust::node: node runtime stopped node_id=1
+
+## push statuses/body bytes
+statuses= ['429', '200', '200', '200']
+body_bytes= [20000, 20000, 200000, 200000]
+accepted_bytes= 420000
+
+## sigterm seconds
+1.827802
+
+## tail hex match
+yes

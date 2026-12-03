@@ -10,6 +10,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
+use futures::stream::{self, StreamExt};
 use tokio::sync::Mutex;
 use tracing::warn;
 use uuid::Uuid;
@@ -20,6 +21,9 @@ use crate::{
     xray_sync::{SyncRecord, SyncState, UserSpec, XrayApi, XraySync},
 };
 
+/// Maximum concurrent Xray control-plane RPC chains (one user = 3–6 calls).
+const SYNC_CONCURRENCY: usize = 32;
+
 pub struct XrayRuntime<A: XrayApi> {
     sync: XraySync<A>,
     records: Mutex<HashMap<Uuid, SyncRecord>>,
@@ -28,6 +32,9 @@ pub struct XrayRuntime<A: XrayApi> {
     encryption: String,
     inbound_tag: String,
     generation: AtomicU64,
+    /// Serializes whole sync passes (poll sync vs shutdown `disable_all`); the
+    /// records map itself is only locked for short diff/commit sections.
+    sync_lock: tokio::sync::Mutex<()>,
 }
 
 impl XrayRuntime<XrayGrpcApi> {
@@ -71,6 +78,7 @@ impl<A: XrayApi> XrayRuntime<A> {
             encryption,
             inbound_tag,
             generation: AtomicU64::new(0),
+            sync_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -94,129 +102,195 @@ impl<A: XrayApi> XrayRuntime<A> {
     }
 
     async fn sync_wanted(&self, wanted: Arc<HashMap<Uuid, i32>>) -> Result<()> {
+        let _sync_guard = self.sync_lock.lock().await;
         *self.wanted_users.lock().await = Arc::clone(&wanted);
         let generation = self
             .generation
             .fetch_add(1, Ordering::Relaxed)
             .saturating_add(1);
 
-        let mut records = self.records.lock().await;
-        self.rebuild_if_needed(&mut records, &wanted).await?;
-        let stale: Vec<Uuid> = records
-            .keys()
-            .filter(|uuid| !wanted.contains_key(*uuid))
-            .copied()
-            .collect();
-        for uuid in stale {
-            if let Some(mut record) = records.remove(&uuid) {
-                self.sync
-                    .disable_user(&mut record)
-                    .await
-                    .with_context(|| format!("disable xray user {}", record.user_id))?;
-            }
-        }
-
-        let dirty = records.len() != wanted.len()
-            || records.iter().any(|(uuid, record)| {
-                wanted
-                    .get(uuid)
-                    .is_none_or(|user_id| *user_id != record.user_id)
-                    || record.state != SyncState::Active
-            });
-        if !dirty {
+        // 1. Reconcile the sidecar user count without holding the records lock.
+        let add_only = self.reconcile_sidecar(&wanted).await?;
+        if self.generation.load(Ordering::Relaxed) != generation {
             return Ok(());
         }
 
-        for (&uuid, &user_id) in wanted.iter() {
-            let record = records
-                .entry(uuid)
-                .or_insert_with(|| SyncRecord::new(user_id));
-            if record.user_id != user_id {
-                self.sync
-                    .disable_user(record)
-                    .await
-                    .with_context(|| format!("reset xray user {}", record.user_id))?;
-                *record = SyncRecord::new(user_id);
-            }
-            let spec = UserSpec {
-                user_id,
-                uuid,
-                bridge_port: self.bridge_port,
-                encryption: &self.encryption,
-            };
-            self.sync
-                .ensure_user(record, &spec, generation)
-                .await
-                .with_context(|| format!("sync xray user {user_id}"))?;
-        }
-        Ok(())
-    }
+        // 2. Drop records for users no longer wanted; disable them concurrently.
+        let stale: Vec<SyncRecord> = {
+            let mut records = self.records.lock().await;
+            let stale: Vec<Uuid> = records
+                .keys()
+                .filter(|uuid| !wanted.contains_key(*uuid))
+                .copied()
+                .collect();
+            stale
+                .into_iter()
+                .filter_map(|uuid| records.remove(&uuid))
+                .collect()
+        };
+        self.disable_records(stale).await;
 
-    /// Xray keeps API-created users in memory, so a sidecar restart empties the
-    /// inbound while our records still look Active. Compare the live count on
-    /// every poll and replay the whole user set when it diverges.
-    async fn rebuild_if_needed(
-        &self,
-        records: &mut HashMap<Uuid, SyncRecord>,
-        wanted: &HashMap<Uuid, i32>,
-    ) -> Result<()> {
-        let expected = records
-            .values()
-            .filter(|record| record.state == SyncState::Active)
-            .count();
-        let actual = self
-            .sync
-            .api()
-            .inbound_users_count(&self.inbound_tag)
-            .await
-            .context("query xray inbound user count")?;
-        if actual == u64::try_from(expected).unwrap_or(u64::MAX) {
-            return Ok(());
-        }
-        warn!(
-            expected,
-            actual, "xray inbound user set differs; rebuilding"
-        );
-        let restart = actual == 0 && expected > 0;
-        let wanted_emails: HashSet<String> =
-            wanted.values().map(|id| format!("user:{id}")).collect();
-        match self.sync.api().inbound_users(&self.inbound_tag).await {
-            Ok(emails) => {
-                for email in emails {
-                    if wanted_emails.contains(&email) {
-                        continue;
+        // 3. Compute the ensure list in a short critical section.
+        let (pending, replaced): (Vec<(Uuid, i32, SyncRecord)>, Vec<SyncRecord>) = {
+            let mut records = self.records.lock().await;
+            let mut pending = Vec::new();
+            let mut replaced = Vec::new();
+            for (&uuid, &user_id) in wanted.iter() {
+                match records.get(&uuid) {
+                    Some(record)
+                        if record.state == SyncState::Active && record.user_id == user_id => {}
+                    Some(record) if record.user_id != user_id => {
+                        let old = records.remove(&uuid).expect("record checked above");
+                        replaced.push(old);
+                        pending.push((uuid, user_id, SyncRecord::new(user_id)));
                     }
-                    if let Err(error) = self.sync.api().remove_inbound_user(&email).await {
-                        warn!(%email, error = %error, "remove stale xray user failed");
-                    }
+                    Some(record) => pending.push((uuid, user_id, record.clone())),
+                    None => pending.push((uuid, user_id, SyncRecord::new(user_id))),
                 }
             }
-            Err(error) => warn!(error = %error, "list xray inbound users failed"),
-        }
-        let mut previous: Vec<SyncRecord> = records.values().cloned().collect();
-        records.clear();
-        if !restart {
-            for record in &mut previous {
-                if let Err(error) = self.sync.disable_user(record).await {
+            (pending, replaced)
+        };
+        self.disable_records(replaced).await;
+
+        // 4. Ensure users in chunks with bounded concurrency; commit each chunk
+        // so a superseded pass cannot clobber newer state wholesale.
+        let encryption = self.encryption.clone();
+        let bridge_port = self.bridge_port;
+        for chunk in pending.chunks(SYNC_CONCURRENCY) {
+            if self.generation.load(Ordering::Relaxed) != generation {
+                break;
+            }
+            let chunk: Vec<(Uuid, i32, SyncRecord)> = chunk.to_vec();
+            let results = stream::iter(chunk.into_iter().map(|(uuid, user_id, record)| {
+                let encryption = encryption.clone();
+                let mut record = record;
+                async move {
+                    let spec = UserSpec {
+                        user_id,
+                        uuid,
+                        bridge_port,
+                        encryption: &encryption,
+                    };
+                    let result = if add_only {
+                        self.sync
+                            .ensure_user_add_only(&mut record, &spec, generation)
+                            .await
+                    } else {
+                        self.sync.ensure_user(&mut record, &spec, generation).await
+                    };
+                    (uuid, record, result)
+                }
+            }))
+            .buffer_unordered(SYNC_CONCURRENCY)
+            .collect::<Vec<_>>()
+            .await;
+            let mut records = self.records.lock().await;
+            for (uuid, record, result) in results {
+                if let Err(error) = &result {
+                    // Per-user failures are marked Error and retried next poll;
+                    // one bad user must not block the rest of the set.
                     warn!(
                         user = record.user_id,
                         error = %error,
-                        "disable xray user during rebuild failed"
+                        "sync xray user failed; retrying next round"
                     );
                 }
+                records.insert(uuid, record);
             }
         }
         Ok(())
     }
 
-    pub async fn disable_all(&self) -> Result<()> {
-        let mut records = self.records.lock().await;
-        for (_, mut record) in records.drain() {
-            self.sync
-                .disable_user(&mut record)
-                .await
-                .with_context(|| format!("disable xray user {}", record.user_id))?;
+    /// Compare the live inbound user set and repair a diverged sidecar.
+    ///
+    /// Compares the full email set, not just the count: a sidecar with the same
+    /// number of users but a different set (external change, manual cleanup,
+    /// partial previous failure) must also trigger a rebuild (m2).
+    ///
+    /// Returns `true` when the sidecar restarted empty and records were reset,
+    /// so the caller can use the add-only fast path (3 RPC per user).
+    async fn reconcile_sidecar(&self, wanted: &HashMap<Uuid, i32>) -> Result<bool> {
+        let previous: Vec<SyncRecord> = {
+            let records = self.records.lock().await;
+            records.values().cloned().collect()
+        };
+        let expected_emails: HashSet<String> = previous
+            .iter()
+            .filter(|record| record.state == SyncState::Active)
+            .map(SyncRecord::email)
+            .collect();
+        let actual_emails: HashSet<String> = self
+            .sync
+            .api()
+            .inbound_users(&self.inbound_tag)
+            .await
+            .context("list xray inbound users")?
+            .into_iter()
+            .collect();
+        if actual_emails == expected_emails {
+            return Ok(false);
         }
+        warn!(
+            expected = expected_emails.len(),
+            actual = actual_emails.len(),
+            "xray inbound user set differs; rebuilding"
+        );
+        let restart = actual_emails.is_empty() && !expected_emails.is_empty();
+        let wanted_emails: HashSet<String> =
+            wanted.values().map(|id| format!("user:{id}")).collect();
+        for email in &actual_emails {
+            if wanted_emails.contains(email) {
+                continue;
+            }
+            if let Err(error) = self.sync.api().remove_inbound_user(email).await {
+                warn!(email, error = %error, "remove stale xray user failed");
+            }
+        }
+        self.records.lock().await.clear();
+        if restart {
+            // The sidecar lost everything: there is nothing to disable, and the
+            // ensure pass can skip remove-before-add.
+            return Ok(true);
+        }
+        self.disable_records(previous).await;
+        Ok(false)
+    }
+
+    /// Disable records with bounded concurrency; failures are logged and the
+    /// records are dropped anyway (next sync recreates what is still wanted).
+    async fn disable_records(&self, records: Vec<SyncRecord>) {
+        if records.is_empty() {
+            return;
+        }
+        let results = stream::iter(records.into_iter().map(|mut record| async move {
+            let result = self.sync.disable_user(&mut record).await;
+            (record, result)
+        }))
+        .buffer_unordered(SYNC_CONCURRENCY)
+        .collect::<Vec<_>>()
+        .await;
+        for (record, result) in results {
+            if let Err(error) = result {
+                warn!(
+                    user = record.user_id,
+                    error = %error,
+                    "disable xray user failed"
+                );
+            }
+        }
+    }
+
+    pub async fn disable_all(&self) -> Result<()> {
+        let _sync_guard = self.sync_lock.lock().await;
+        let records: Vec<SyncRecord> = {
+            self.records
+                .lock()
+                .await
+                .drain()
+                .map(|(_, record)| record)
+                .collect()
+        };
+        self.disable_records(records).await;
         Ok(())
     }
 }
@@ -265,6 +339,14 @@ mod tests {
     struct FakeApi {
         calls: Arc<StdMutex<Vec<String>>>,
         emails: Arc<StdMutex<Vec<String>>>,
+        upserts: Arc<AtomicU64>,
+        fresh_adds: Arc<AtomicU64>,
+        in_flight: Arc<AtomicU64>,
+        max_in_flight: Arc<AtomicU64>,
+        delay: Duration,
+        /// Woken after every simulated RPC so tests can act deterministically
+        /// instead of racing with fixed sleeps (m10).
+        started: Arc<tokio::sync::Notify>,
     }
 
     impl FakeApi {
@@ -276,12 +358,47 @@ mod tests {
             self.calls.lock().unwrap().clone()
         }
 
+        fn clear_calls(&self) {
+            self.calls.lock().unwrap().clear();
+        }
+
         fn reset_users(&self) {
             self.emails.lock().unwrap().clear();
         }
 
         fn seed_user(&self, email: &str) {
             self.emails.lock().unwrap().push(email.to_owned());
+        }
+
+        fn fresh_adds(&self) -> u64 {
+            self.fresh_adds.load(Ordering::SeqCst)
+        }
+
+        fn upserts(&self) -> u64 {
+            self.upserts.load(Ordering::SeqCst)
+        }
+
+        fn max_in_flight(&self) -> u64 {
+            self.max_in_flight.load(Ordering::SeqCst)
+        }
+
+        fn reset_counters(&self) {
+            self.upserts.store(0, Ordering::SeqCst);
+            self.fresh_adds.store(0, Ordering::SeqCst);
+            self.in_flight.store(0, Ordering::SeqCst);
+            self.max_in_flight.store(0, Ordering::SeqCst);
+        }
+
+        /// Record a call while tracking in-flight concurrency (optional delay).
+        async fn note(&self, call: String) {
+            let current = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_in_flight.fetch_max(current, Ordering::SeqCst);
+            if !self.delay.is_zero() {
+                tokio::time::sleep(self.delay).await;
+            }
+            self.record(call);
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            self.started.notify_one();
         }
     }
 
@@ -293,12 +410,25 @@ mod tests {
             _bridge_port: u16,
             _encryption: &str,
         ) -> anyhow::Result<()> {
-            self.record(format!("add-out:{tag}"));
+            self.upserts.fetch_add(1, Ordering::SeqCst);
+            self.note(format!("add-out:{tag}")).await;
+            Ok(())
+        }
+
+        async fn add_outbound_fresh(
+            &self,
+            tag: &str,
+            _uuid: Uuid,
+            _bridge_port: u16,
+            _encryption: &str,
+        ) -> anyhow::Result<()> {
+            self.fresh_adds.fetch_add(1, Ordering::SeqCst);
+            self.note(format!("add-out:{tag}")).await;
             Ok(())
         }
 
         async fn remove_outbound(&self, tag: &str) -> anyhow::Result<()> {
-            self.record(format!("remove-out:{tag}"));
+            self.note(format!("remove-out:{tag}")).await;
             Ok(())
         }
 
@@ -308,17 +438,42 @@ mod tests {
             email: &str,
             outbound_tag: &str,
         ) -> anyhow::Result<()> {
-            self.record(format!("add-route:{tag}:{email}:{outbound_tag}"));
+            self.upserts.fetch_add(1, Ordering::SeqCst);
+            self.note(format!("add-route:{tag}:{email}:{outbound_tag}"))
+                .await;
+            Ok(())
+        }
+
+        async fn add_routing_fresh(
+            &self,
+            tag: &str,
+            email: &str,
+            outbound_tag: &str,
+        ) -> anyhow::Result<()> {
+            self.fresh_adds.fetch_add(1, Ordering::SeqCst);
+            self.note(format!("add-route:{tag}:{email}:{outbound_tag}"))
+                .await;
             Ok(())
         }
 
         async fn remove_routing(&self, tag: &str) -> anyhow::Result<()> {
-            self.record(format!("remove-route:{tag}"));
+            self.note(format!("remove-route:{tag}")).await;
             Ok(())
         }
 
         async fn add_inbound_user(&self, email: &str, _uuid: Uuid) -> anyhow::Result<()> {
-            self.record(format!("add-user:{email}"));
+            self.upserts.fetch_add(1, Ordering::SeqCst);
+            self.note(format!("add-user:{email}")).await;
+            let mut emails = self.emails.lock().unwrap();
+            if !emails.iter().any(|existing| existing == email) {
+                emails.push(email.to_owned());
+            }
+            Ok(())
+        }
+
+        async fn add_inbound_user_fresh(&self, email: &str, _uuid: Uuid) -> anyhow::Result<()> {
+            self.fresh_adds.fetch_add(1, Ordering::SeqCst);
+            self.note(format!("add-user:{email}")).await;
             let mut emails = self.emails.lock().unwrap();
             if !emails.iter().any(|existing| existing == email) {
                 emails.push(email.to_owned());
@@ -327,7 +482,7 @@ mod tests {
         }
 
         async fn remove_inbound_user(&self, email: &str) -> anyhow::Result<()> {
-            self.record(format!("remove-user:{email}"));
+            self.note(format!("remove-user:{email}")).await;
             self.emails
                 .lock()
                 .unwrap()
@@ -455,6 +610,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reconcile_detects_same_count_different_set() {
+        let api = FakeApi::default();
+        let runtime =
+            XrayRuntime::new(api.clone(), 22010, "none".to_owned(), "xhttp-in".to_owned());
+        let alpha = Uuid::from_u128(11);
+        runtime.sync_users(&[user(1, alpha)]).await.unwrap();
+        // Same count, different email: must still trigger a rebuild.
+        api.reset_users();
+        api.seed_user("user:99");
+        runtime.sync_users(&[user(1, alpha)]).await.unwrap();
+        let calls = api.calls();
+        assert!(
+            calls.contains(&"remove-user:user:99".to_owned()),
+            "stale same-count user must be removed: {calls:?}"
+        );
+        assert!(
+            calls.contains(&"remove-user:user:1".to_owned()),
+            "diverged rebuild disables previous records"
+        );
+        let records = runtime.records.lock().await;
+        let record = records.get(&alpha).expect("record");
+        assert_eq!(record.state, SyncState::Active);
+        assert!(record.inbound_user);
+    }
+
+    #[tokio::test]
     async fn reconcile_replays_stored_users() {
         let api = FakeApi::default();
         let runtime =
@@ -496,5 +677,134 @@ mod tests {
         record.mark_object(SyncObject::InboundUser, true).unwrap();
         record.mark_active().unwrap();
         assert_eq!(record.state, SyncState::Active);
+    }
+
+    #[tokio::test]
+    async fn restart_rebuild_uses_add_only_path() {
+        let api = FakeApi::default();
+        let runtime =
+            XrayRuntime::new(api.clone(), 22010, "none".to_owned(), "xhttp-in".to_owned());
+        let users: Vec<UserInfo> = (1..=40)
+            .map(|id| user(id, Uuid::from_u128(id as u128)))
+            .collect();
+        runtime.sync_users(&users).await.unwrap();
+        api.reset_users();
+        api.reset_counters();
+        api.clear_calls();
+        runtime.sync_users(&users).await.unwrap();
+        assert_eq!(api.upserts(), 0, "restart path must skip remove-before-add");
+        assert_eq!(
+            api.fresh_adds(),
+            40 * 3,
+            "add-only rebuild is 3 RPC per user"
+        );
+        let records = runtime.records.lock().await;
+        assert_eq!(records.len(), 40);
+        assert!(
+            records
+                .values()
+                .all(|record| record.state == SyncState::Active)
+        );
+    }
+
+    #[tokio::test]
+    async fn sync_users_is_concurrently_bounded() {
+        let api = FakeApi {
+            delay: Duration::from_millis(5),
+            ..FakeApi::default()
+        };
+        let runtime =
+            XrayRuntime::new(api.clone(), 22010, "none".to_owned(), "xhttp-in".to_owned());
+        let users: Vec<UserInfo> = (1..=200)
+            .map(|id| user(id, Uuid::from_u128(id as u128 + 1000)))
+            .collect();
+        let started = std::time::Instant::now();
+        runtime.sync_users(&users).await.unwrap();
+        assert!(
+            api.max_in_flight() <= SYNC_CONCURRENCY as u64,
+            "concurrency must stay within the configured cap"
+        );
+        assert!(api.max_in_flight() > 1, "users must sync concurrently");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "bounded concurrency should beat the 3 s serial baseline"
+        );
+    }
+
+    #[tokio::test]
+    async fn generation_guard_discards_superseded_chunks() {
+        let api = FakeApi {
+            delay: Duration::from_millis(5),
+            ..FakeApi::default()
+        };
+        let runtime = Arc::new(XrayRuntime::new(
+            api.clone(),
+            22010,
+            "none".to_owned(),
+            "xhttp-in".to_owned(),
+        ));
+        let users: Vec<UserInfo> = (1..=200)
+            .map(|id| user(id, Uuid::from_u128(id as u128 + 5000)))
+            .collect();
+        let first = {
+            let runtime = runtime.clone();
+            let users = users.clone();
+            tokio::spawn(async move { runtime.sync_users(&users).await })
+        };
+        // Deterministic supersede: wait until the first RPC has actually run,
+        // then bump the generation. No fixed sleep race (m10).
+        tokio::time::timeout(Duration::from_secs(2), api.started.notified())
+            .await
+            .expect("sync must start");
+        runtime.generation.fetch_add(1, Ordering::Relaxed);
+        first.await.unwrap().unwrap();
+        assert!(
+            api.upserts() < 600,
+            "a superseded pass must stop before all users: {} RPC",
+            api.upserts()
+        );
+        assert!(
+            runtime.records.lock().await.len() < 200,
+            "only chunks committed before the supersede may remain"
+        );
+        let final_user = Uuid::from_u128(99_999);
+        runtime.sync_users(&[user(999, final_user)]).await.unwrap();
+        let records = runtime.records.lock().await;
+        assert_eq!(records.len(), 1, "the final wanted set wins");
+        assert!(records.contains_key(&final_user));
+        assert_eq!(records[&final_user].state, SyncState::Active);
+    }
+
+    #[tokio::test]
+    async fn sync_5000_users_is_bounded_and_add_only_on_restart() {
+        let api = FakeApi::default();
+        let runtime =
+            XrayRuntime::new(api.clone(), 22010, "none".to_owned(), "xhttp-in".to_owned());
+        let users: Vec<UserInfo> = (1..=5000)
+            .map(|id| user(id, Uuid::from_u128(id as u128 + 100_000)))
+            .collect();
+        let started = std::time::Instant::now();
+        runtime.sync_users(&users).await.unwrap();
+        assert_eq!(api.upserts(), 5000 * 3);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "5000 users without artificial sleeps should be fast: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(runtime.records.lock().await.len(), 5000);
+
+        // Sidecar restart: the empty-state rebuild is add-only (3 RPC/user).
+        api.reset_users();
+        api.reset_counters();
+        runtime.sync_users(&users).await.unwrap();
+        assert_eq!(api.upserts(), 0, "restart must skip remove-before-add");
+        assert_eq!(api.fresh_adds(), 5000 * 3);
+        let records = runtime.records.lock().await;
+        assert_eq!(records.len(), 5000);
+        assert!(
+            records
+                .values()
+                .all(|record| record.state == SyncState::Active)
+        );
     }
 }

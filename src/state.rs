@@ -126,6 +126,22 @@ impl TrafficCounters {
     pub fn remove(&self, uuid: &Uuid) {
         self.counters.remove(uuid);
     }
+
+    /// Drain every counter with a per-entry swap and return only non-zero
+    /// entries. Safe to call concurrently with `storage()` writers: an
+    /// increment lands either before the swap (included here) or after it
+    /// (kept for the next take). Never panics.
+    pub fn take_all(&self) -> Vec<(Uuid, u64, u64)> {
+        let mut drained = Vec::with_capacity(self.counters.len());
+        for entry in self.counters.iter() {
+            let up = entry.value().up.swap(0, Ordering::Relaxed);
+            let down = entry.value().down.swap(0, Ordering::Relaxed);
+            if up > 0 || down > 0 {
+                drained.push((*entry.key(), up, down));
+            }
+        }
+        drained
+    }
 }
 
 pub struct RateBucket {
@@ -490,6 +506,29 @@ mod tests {
         limiter.update_alive(alive);
         assert!(!limiter.check_and_register(uuid, 1, "203.0.113.7".parse().unwrap(), 2));
         assert!(limiter.check_and_register(uuid, 1, "203.0.113.7".parse().unwrap(), 3));
+    }
+
+    #[test]
+    fn traffic_counters_take_all_drains_each_entry() {
+        let counters = TrafficCounters::new();
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let empty = Uuid::new_v4();
+        counters.restore(first, 10, 20);
+        counters.restore(second, 1, 2);
+        let _ = counters.storage(empty);
+        let mut drained = counters.take_all();
+        drained.sort_by_key(|(uuid, _, _)| *uuid);
+        let expected = {
+            let mut value = vec![(first, 10, 20), (second, 1, 2)];
+            value.sort_by_key(|(uuid, _, _)| *uuid);
+            value
+        };
+        assert_eq!(drained, expected);
+        // Every counter is zeroed, and zero entries are not reported.
+        assert!(counters.take_all().is_empty());
+        assert_eq!(counters.take(&first), (0, 0));
+        assert_eq!(counters.take(&second), (0, 0));
     }
 
     #[test]

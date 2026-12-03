@@ -1,0 +1,17 @@
+    Finished `release` profile [optimized] target(s) in 0.18s
+     Running `target\release\examples\bench_l3_loopback.exe`
+C0e / L3 loopback benchmark - 127.0.0.1 TCP, no public network IO
+payload=1 MiB  rounds=5  ladder=[1, 8, 32]  full=false  rss_mib=None
+------------------------------------------------------------------------------------
+W11 connect + handshake  p50      408.2 us   p99      494.7 us
+W12 1 MiB single session p50       0.81 ms   p99       0.95 ms   throughput p50   1233.7 MiB/s
+date=2026-12-03,commit=c5925a4,language=rust,compiler=rustc,workload=W11,layer=L3,metric=connect_handshake,unit=us,p50=408.200,p99=494.700,samples=5,notes="loopback tcp, 4 workers"
+date=2026-12-03,commit=c5925a4,language=rust,compiler=rustc,workload=W12,layer=L3,metric=single_session_transfer,unit=ms,p50=0.811,p99=0.952,samples=5,notes="1 MiB payload, loopback tcp"
+------------------------------------------------------------------------------------
+W13 connection ladder (4 workers, 5-round samples)
+     1 sessions  p50     1.63 ms  p99    11.13 ms  throughput p50    613.3 MiB/s
+date=2026-12-03,commit=c5925a4,language=rust,compiler=rustc,workload=W13,layer=L3,metric=ladder_1_completion,unit=ms,p50=1.630,p99=11.126,samples=5,notes="workers=4,sessions=1,payload_mib=1"
+     8 sessions  p50     4.66 ms  p99     4.78 ms  throughput p50   1717.8 MiB/s
+date=2026-12-03,commit=c5925a4,language=rust,compiler=rustc,workload=W13,layer=L3,metric=ladder_8_completion,unit=ms,p50=4.657,p99=4.784,samples=5,notes="workers=4,sessions=8,payload_mib=1"
+    32 sessions  p50    18.42 ms  p99    20.54 ms  throughput p50   1737.3 MiB/s
+date=2026-12-03,commit=c5925a4,language=rust,compiler=rustc,workload=W13,layer=L3,metric=ladder_32_completion,unit=ms,p50=18.419,p99=20.537,samples=5,notes="workers=4,sessions=32,payload_mib=1"

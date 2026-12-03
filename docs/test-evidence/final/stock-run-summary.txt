@@ -1,0 +1,33 @@
+# Final stock e2e_resilience run (sops, root)
+- script_sha256=1e41aeb7f25a324f77eddc748b25c16f7c0e06cd1a3a1c8a2e5a123b1f1a4709
+- source_archive_sha256=06471f6658a9359985f99406e9911c6476fe93379ccc7e697e730a8831d41de1
+- binary=v2node-rust 0.2.3-rc1
+- command: cd /opt/v2node-final2 && BIN=/opt/v2node-final2/target/debug bash tests/e2e_resilience.sh
+- rc=0 elapsed=12s
+
+## markers
+BILLING_OK accepted=1 bytes=20000
+RESILIENCE_E2E_DNS_PASS elapsed_ms=540
+RESILIENCE_E2E_DNS_MODE: iptables
+RESILIENCE_E2E_PASS dns=pass dir=/tmp/v2node-e2e-resilience
+
+## key numbers
+push_requests=4
+sigterm_seconds=1.828387
+tail_hex_match=yes
+residual=users=1 bytes=200000 (main shutdown); users=1 bytes=59 (final cleanup)
+push_statuses=['429','200','200','200']
+push_body_bytes=[20000,20000,200000,200000]
+accepted_bytes=420000
+
+## DNS attempts (proves blackhole first + 300ms staging)
+2026-12-03T19:27:38.262008Z DEBUG v2node_rust::vless: tcp connect attempt target=198.18.255.1:43619
+2026-12-03T19:27:38.563189Z DEBUG v2node_rust::vless: tcp connect attempt target=198.18.255.2:43619
+2026-12-03T19:27:38.808999Z DEBUG v2node_rust::vless: tcp connect attempt target=198.18.255.1:43619
+2026-12-03T19:27:39.109713Z DEBUG v2node_rust::vless: tcp connect attempt target=198.18.255.2:43619
+
+## cleanup
+HOSTS_CLEAN
+NO_LO_ALIAS
+NO_ROUTE
+NO_IPTABLES_RULE

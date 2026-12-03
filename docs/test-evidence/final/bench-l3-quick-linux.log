@@ -1,0 +1,16 @@
+C0e / L3 loopback benchmark - 127.0.0.1 TCP, no public network IO
+payload=1 MiB  rounds=5  ladder=[1, 8, 32]  full=false  rss_mib=Some(4.390625)
+------------------------------------------------------------------------------------
+W11 connect + handshake  p50     1639.2 us   p99     2015.1 us
+W12 1 MiB single session p50       4.88 ms   p99      45.63 ms   throughput p50    204.7 MiB/s
+date=2026-12-03,commit=unknown,language=rust,compiler=rustc,workload=W11,layer=L3,metric=connect_handshake,unit=us,p50=1639.157,p99=2015.147,samples=5,cpu="Intel(R) Xeon(R) CPU E5-2690 v4 @ 2.60GHz",os=linux-x86_64,command="./target/release/examples/bench_l3_loopback",notes="loopback tcp, 4 workers"
+date=2026-12-03,commit=unknown,language=rust,compiler=rustc,workload=W12,layer=L3,metric=single_session_transfer,unit=ms,p50=4.884,p99=45.626,samples=5,cpu="Intel(R) Xeon(R) CPU E5-2690 v4 @ 2.60GHz",os=linux-x86_64,command="./target/release/examples/bench_l3_loopback",notes="1 MiB payload, loopback tcp"
+------------------------------------------------------------------------------------
+W13 connection ladder (4 workers, 5-round samples)
+     1 sessions  p50     5.13 ms  p99    45.10 ms  throughput p50    195.0 MiB/s
+date=2026-12-03,commit=unknown,language=rust,compiler=rustc,workload=W13,layer=L3,metric=ladder_1_completion,unit=ms,p50=5.128,p99=45.099,samples=5,cpu="Intel(R) Xeon(R) CPU E5-2690 v4 @ 2.60GHz",os=linux-x86_64,command="./target/release/examples/bench_l3_loopback",notes="workers=4,sessions=1,payload_mib=1"
+     8 sessions  p50     9.70 ms  p99    11.74 ms  throughput p50    824.5 MiB/s
+date=2026-12-03,commit=unknown,language=rust,compiler=rustc,workload=W13,layer=L3,metric=ladder_8_completion,unit=ms,p50=9.702,p99=11.736,samples=5,cpu="Intel(R) Xeon(R) CPU E5-2690 v4 @ 2.60GHz",os=linux-x86_64,command="./target/release/examples/bench_l3_loopback",notes="workers=4,sessions=8,payload_mib=1"
+    32 sessions  p50    80.32 ms  p99    88.51 ms  throughput p50    398.4 MiB/s
+date=2026-12-03,commit=unknown,language=rust,compiler=rustc,workload=W13,layer=L3,metric=ladder_32_completion,unit=ms,p50=80.317,p99=88.512,samples=5,cpu="Intel(R) Xeon(R) CPU E5-2690 v4 @ 2.60GHz",os=linux-x86_64,command="./target/release/examples/bench_l3_loopback",notes="workers=4,sessions=32,payload_mib=1"
+rss_mib=11.4

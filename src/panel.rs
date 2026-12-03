@@ -792,9 +792,13 @@ impl PanelClient {
         traffic: &[UserTraffic],
         batch_id: Option<&str>,
     ) -> Result<(), TrafficReportError> {
+        // Defensive aggregation: a caller bug or a merged spool batch must not
+        // let a duplicate uid overwrite earlier bytes in the request body (B1).
         let mut data: HashMap<i32, [i64; 2]> = HashMap::with_capacity(traffic.len());
         for item in traffic {
-            data.insert(item.uid, [item.upload, item.download]);
+            let totals = data.entry(item.uid).or_insert([0, 0]);
+            totals[0] = totals[0].saturating_add(item.upload);
+            totals[1] = totals[1].saturating_add(item.download);
         }
         let mut request = self.with_query(
             self.http
@@ -1119,6 +1123,92 @@ mod tests {
             .unwrap_err();
         assert!(error.definitely_not_sent, "{error}");
         assert!(!error.permanent, "{error}");
+    }
+
+    async fn read_http_request(socket: &mut tokio::net::TcpStream) -> (String, Vec<u8>) {
+        use tokio::io::AsyncReadExt;
+        let mut data = Vec::new();
+        let mut buffer = [0u8; 4096];
+        let header_end = loop {
+            let read = socket.read(&mut buffer).await.unwrap();
+            assert!(read > 0, "client closed before headers");
+            data.extend_from_slice(&buffer[..read]);
+            if let Some(position) = data.windows(4).position(|window| window == b"\r\n\r\n") {
+                break position + 4;
+            }
+        };
+        let headers = String::from_utf8_lossy(&data[..header_end]).to_ascii_lowercase();
+        let content_length = headers
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length:"))
+            .map(|value| value.trim().parse::<usize>().unwrap())
+            .unwrap_or(0);
+        while data.len() < header_end + content_length {
+            let read = socket.read(&mut buffer).await.unwrap();
+            assert!(read > 0, "client closed before body");
+            data.extend_from_slice(&buffer[..read]);
+        }
+        (
+            headers,
+            data[header_end..header_end + content_length].to_vec(),
+        )
+    }
+
+    #[tokio::test]
+    async fn report_traffic_aggregates_duplicate_uids_in_body() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let (headers, body) = read_http_request(&mut socket).await;
+            use tokio::io::AsyncWriteExt;
+            socket
+                .write_all(
+                    b"HTTP/1.1 204 No Content\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            (headers, body)
+        });
+        let node = NodeConfig {
+            api_host: format!("http://{addr}"),
+            node_id: 1,
+            api_key: "test".to_owned(),
+            timeout: 5,
+            retry_count: Some(0),
+        };
+        let client = PanelClient::new(&node, &RuntimeConfig::default()).unwrap();
+        client
+            .report_traffic(
+                &[
+                    UserTraffic {
+                        uid: 7,
+                        upload: 10,
+                        download: 20,
+                    },
+                    UserTraffic {
+                        uid: 7,
+                        upload: 5,
+                        download: 7,
+                    },
+                    UserTraffic {
+                        uid: 8,
+                        upload: 1,
+                        download: 2,
+                    },
+                ],
+                Some("batch-aggregate-1"),
+            )
+            .await
+            .unwrap();
+        let (headers, body) = server.await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["7"], serde_json::json!([15, 27]));
+        assert_eq!(json["8"], serde_json::json!([1, 2]));
+        assert!(
+            headers.contains("x-v2node-batch-id: batch-aggregate-1"),
+            "batch id header must be forwarded: {headers}"
+        );
     }
 
     #[tokio::test]

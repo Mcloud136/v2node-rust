@@ -1,0 +1,86 @@
+# Final build identity, defaults and compatibility
+# generated 2026-12-03T19:01:18Z
+
+## git status --short
+ M CHANGELOG.md
+ M Cargo.lock
+ M Cargo.toml
+ M README.md
+ M config.example.json
+ M examples/bench_l3_loopback.rs
+ M src/bin/xhttp_gateway.rs
+ M src/bridge.rs
+ M src/config.rs
+ M src/lib.rs
+ M src/listener.rs
+ M src/main.rs
+ M src/node.rs
+ M src/panel.rs
+ M src/state.rs
+ M src/tls.rs
+ M src/vless.rs
+ M src/xray_api.rs
+ M src/xray_runtime.rs
+ M src/xray_sync.rs
+ M tests/mock_panel.py
+?? docs/benchmark-results/2026-12-04-l3-windows-preview.md
+?? docs/optimization-plan-2026-12-04.md
+?? docs/progress-review-2026-11-29.md
+?? docs/review-final-2026-12-04.md
+?? docs/review-round2-2026-12-04.md
+?? docs/test-evidence/
+?? docs/test-report-round2.md
+?? docs/test-report.md
+?? get-packet.html
+?? src/backoff.rs
+?? src/buffers.rs
+?? src/limits.rs
+?? src/net.rs
+?? tests/e2e_origin.py
+?? tests/e2e_resilience.sh
+?? tests/vless_ws_probe.py
+
+## HEAD
+c5925a4 perf(proxy): trim hot-path buffers, headers, and locks (0.2.3-rc1)
+
+## tag at HEAD
+(empty = no new tag)
+
+## version
+30:version = "0.2.3-rc1"
+32:rust-version = "1.99"
+
+## defaults
+137:            ws_heartbeat_secs: 0,
+138:            connection_idle_timeout_secs: 0,
+139:            max_connections: 4096,
+144:            udp_idle_timeout_secs: 60,
+145:            relay_buffer_size: 32768,
+150:            tls_session_resumption: false,
+152:            tcp_keepalive_secs: 60,
+153:            dns_cache_ttl_secs: 30,
+
+## DNS/keepalive/spool constants
+274:const DNS_CACHE_CAPACITY: usize = 4096;
+276:const DNS_NEGATIVE_TTL: Duration = Duration::from_secs(5);
+284:/// * Negative entries live for [`DNS_NEGATIVE_TTL`].
+322:        Self::with_capacity(DNS_CACHE_CAPACITY)
+459:                    DNS_NEGATIVE_TTL,
+470:                    DNS_NEGATIVE_TTL,
+8:pub const TCP_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+9:pub const TCP_KEEPALIVE_RETRIES: u32 = 4;
+20:        .with_interval(TCP_KEEPALIVE_INTERVAL)
+21:        .with_retries(TCP_KEEPALIVE_RETRIES);
+657:const MAX_BATCH_USERS: usize = 500;
+658:const UNKNOWN_REPLAY_SECS: u64 = 240;
+659:const SPOOL_VERSION: u32 = 1;
+662:const MAX_SEND_BATCHES_PER_ROUND: usize = 8;
+
+## protocol/API file diff (expected empty)
+
+## panel endpoints
+675:                let mut request = self.http.get(self.url("/api/v2/server/config"));
+717:                    .get(self.url("/api/v1/server/UniProxy/user"))
+762:                self.with_query(self.http.get(self.url("/api/v1/server/UniProxy/alivelist")))
+805:                .post(self.url("/api/v1/server/UniProxy/push"))
+846:                        .post(self.url("/api/v1/server/UniProxy/alive"))

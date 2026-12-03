@@ -1,0 +1,16 @@
+# Linux cargo test summary (sops, final2)
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 164 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 6.10s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+# cfg(unix)/counters tests
+test node::tests::spool_files_are_private_and_leave_no_temp_file ... ok
+test state::tests::traffic_counters_take_all_drains_each_entry ... ok
+test tls::tests::existing_private_key_permissions_are_corrected ... ok
+test node::tests::residual_counters_are_flushed_once_and_spooled ... ok

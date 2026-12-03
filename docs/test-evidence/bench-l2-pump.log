@@ -1,0 +1,14 @@
+   Compiling v2node-rust v0.2.3-rc1 (D:\wxmuma\v2node-rust)
+    Finished `release` profile [optimized] target(s) in 4.38s
+     Running `target\release\examples\bench_l2_pump.exe`
+C0e / L2 component benchmark - DuplexStream, no network IO
+payload=1 MiB  duplex_cap=65536B  rounds=5  concurrency=8
+------------------------------------------------------------------------------------
+W7  handshake median               465.0 us
+W9  1 MiB single session            0.68 ms     1465.0 MiB/s
+------------------------------------------------------------------------------------
+W10 worker scaling (8 concurrent x 1 MiB, median of 5)
+   1 workers      9.16 ms     873.1 MiB/s  speedup  1.00x
+   2 workers      5.60 ms    1428.8 MiB/s  speedup  1.64x
+   4 workers      3.08 ms    2599.8 MiB/s  speedup  2.98x
+   8 workers      2.40 ms    3337.5 MiB/s  speedup  3.82x

@@ -1,0 +1,14 @@
+# 12 scripts (final2 run)
+E2E_PASS pid=1502378 requests=20 reports=4
+LIMITS_E2E_PASS pid=1502708 elapsed_ms=1103 reports=4
+CONFIG_E2E_PASS pid=1503259 log2=109
+REPORT_E2E_PASS total=36000 pushes=3 alive=7
+TLS_E2E_PASS pid=1504601 requests=36
+ENC_E2E_PASS pid=1505068
+ACME_E2E_PASS pid=1505634 http_cert=2063 dns_cert=2067 cf_calls=3
+XHTTP_GATEWAY_PASS dir=/tmp/v2node-xhttp-gateway.rq4Wko
+XHTTP_TWO_USER_PASS mode=packet-up dir=/tmp/v2node-xhttp-two-user.Hoy0yC
+XHTTP_SCALE_PASS levels=100 1000 5000 restart=0 rust_restart=0 batch=0
+INTEROP_ALL_PASS
+XHTTP_REAL_IP_FAIL_CLOSED_OK
+XHTTP_REAL_IP_PASS mode=stream-up tls=0 dir=/tmp/v2node-xhttp-real-ip.eTlKg3

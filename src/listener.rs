@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, anyhow};
 use arc_swap::ArcSwap;
 use base64::Engine;
+use bytes::BytesMut;
 use futures::{SinkExt, StreamExt};
 use parking_lot::Mutex;
 use std::{
@@ -16,7 +17,6 @@ use std::{
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
     net::{TcpSocket, TcpStream},
-    sync::Semaphore,
 };
 use tokio_tungstenite::{
     WebSocketStream, accept_hdr_async_with_config,
@@ -27,8 +27,10 @@ use tokio_tungstenite::{
         protocol::WebSocketConfig,
     },
 };
-use tokio_util::sync::CancellationToken;
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use tracing::{debug, info, warn};
+
+use v2node_rust::backoff::{AcceptBackoff, LogLimiter};
 
 use crate::{
     capability::{
@@ -36,10 +38,21 @@ use crate::{
         unix_time_now,
     },
     config::RuntimeConfig,
+    limits::ConnectionLimiter,
     panel::NodeInfo,
     tls::TlsManager,
     vless::{self, VlessContext},
 };
+
+/// Explicit WebSocket-internal buffer size (read buffer and per-frame read
+/// chunk). tungstenite's 128 KiB default dominates per-connection memory at
+/// 4096 connections; 16 KiB keeps the relay buffer (32 KiB) as the main knob.
+const WS_INTERNAL_BUFFER: usize = 16 * 1024;
+
+/// Window-limited logs for the accept loop; a persistent error storm must not
+/// serialize one file write per failed accept.
+static ACCEPT_LOG: LogLimiter = LogLimiter::new(Duration::from_secs(5));
+static LIMIT_LOG: LogLimiter = LogLimiter::new(Duration::from_secs(5));
 
 #[derive(Clone)]
 pub struct ListenerConfig {
@@ -51,12 +64,13 @@ pub struct ListenerConfig {
     pub max_header_bytes: usize,
     pub max_message_bytes: usize,
     pub backlog: usize,
-    pub connection_limit: Option<Arc<Semaphore>>,
+    pub connection_limit: Option<Arc<ConnectionLimiter>>,
     pub ws_handshake_timeout: Duration,
     pub tls_handshake_timeout: Duration,
     pub drain_timeout: Duration,
     pub heartbeat_interval: Duration,
     pub relay_buffer_size: usize,
+    pub tcp_keepalive: Duration,
     pub tls: Option<tokio_rustls::TlsAcceptor>,
     /// Capability-token policy and replay-protection state.
     pub capability: CapabilityValidator,
@@ -67,7 +81,7 @@ impl ListenerConfig {
         node: &NodeInfo,
         runtime: &RuntimeConfig,
         tls: &TlsManager,
-        connection_limit: Option<Arc<Semaphore>>,
+        connection_limit: Option<Arc<ConnectionLimiter>>,
     ) -> Result<Self> {
         let ip: IpAddr = node
             .listen_ip
@@ -99,6 +113,7 @@ impl ListenerConfig {
             drain_timeout: Duration::from_secs(runtime.drain_timeout_secs.max(1)),
             heartbeat_interval: Duration::from_secs(runtime.ws_heartbeat_secs),
             relay_buffer_size: runtime.relay_buffer_size,
+            tcp_keepalive: Duration::from_secs(runtime.tcp_keepalive_secs),
             tls: tls.acceptor(),
             capability,
         })
@@ -126,6 +141,7 @@ impl NodeListener {
         config: Arc<ListenerConfig>,
         context: Arc<VlessContext>,
         cancel: CancellationToken,
+        tracker: TaskTracker,
     ) -> Result<Self> {
         let socket = match config.bind {
             SocketAddr::V4(_) => TcpSocket::new_v4(),
@@ -155,6 +171,7 @@ impl NodeListener {
             let mut metrics_interval = tokio::time::interval(Duration::from_secs(60));
             metrics_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             metrics_interval.tick().await;
+            let mut backoff = AcceptBackoff::new();
             loop {
                 tokio::select! {
                     () = cancel.cancelled() => break,
@@ -172,24 +189,41 @@ impl NodeListener {
                     accepted = listener.accept() => {
                         match accepted {
                             Ok((stream, peer)) => {
+                                backoff.reset();
                                 // Match the outbound side: Nagle would delay the 2-byte
                                 // VLESS response and small TLS records by up to 40ms.
                                 stream.set_nodelay(true).ok();
                                 let current = accept_state.load();
                                 let config = Arc::clone(&current.config);
+                                if !config.tcp_keepalive.is_zero()
+                                    && let Err(error) =
+                                        v2node_rust::net::apply_tcp_keepalive(&stream, config.tcp_keepalive)
+                                {
+                                    // Per-socket interval/retries are unsupported on some
+                                    // platforms; SO_KEEPALIVE is still on.
+                                    debug!(peer = %peer, error = %error, "tcp keepalive partially applied");
+                                }
                                 let context = Arc::clone(&current.context);
                                 let permit = match config.connection_limit.as_ref() {
-                                    Some(limit) => match limit.clone().try_acquire_owned() {
-                                        Ok(permit) => Some(permit),
-                                        Err(_) => {
-                                            warn!(peer = %peer, "connection limit reached; dropping connection");
+                                    Some(limit) => match limit.try_acquire() {
+                                        Some(permit) => Some(permit),
+                                        None => {
+                                            if let Some(suppressed) = LIMIT_LOG.allow() {
+                                                warn!(
+                                                    peer = %peer,
+                                                    active = limit.active(),
+                                                    max = limit.max(),
+                                                    suppressed,
+                                                    "connection limit reached; dropping connection"
+                                                );
+                                            }
                                             continue;
                                         }
                                     },
                                     None => None,
                                 };
                                 let connection_cancel = context.cancel.clone();
-                                tokio::spawn(async move {
+                                tracker.spawn(async move {
                                     let _permit = permit;
                                     tokio::select! {
                                         () = connection_cancel.cancelled() => {}
@@ -202,8 +236,16 @@ impl NodeListener {
                                 });
                             }
                             Err(error) => {
-                                warn!(error = %error, "accept failed");
-                                tokio::time::sleep(Duration::from_millis(100)).await;
+                                // Accept errors are transient (EMFILE, ECONNABORTED, ...):
+                                // back off like Go's net/http and never exit the loop.
+                                if let Some(suppressed) = ACCEPT_LOG.allow() {
+                                    warn!(
+                                        error = %error,
+                                        suppressed,
+                                        "accept failed; retrying with backoff"
+                                    );
+                                }
+                                tokio::time::sleep(backoff.next_delay()).await;
                             }
                         }
                     }
@@ -269,10 +311,18 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let (ws, early, client_ip) = ws_handshake(stream, peer_ip, config.clone()).await?;
-    let (io, pump) = ws_to_io(ws, config.relay_buffer_size, config.heartbeat_interval);
+    let (io, pump) = ws_to_io(
+        ws,
+        config.relay_buffer_size,
+        config.heartbeat_interval,
+        config.drain_timeout,
+    );
     let result = vless::serve(io, early, client_ip, context).await;
     let mut pump = pump;
-    if tokio::time::timeout(config.drain_timeout, &mut pump)
+    // The pump task already bounds its own half-close drain; this outer wait is
+    // a final guard against a stuck dialect peer.
+    let pump_deadline = config.drain_timeout + Duration::from_secs(1);
+    if tokio::time::timeout(pump_deadline, &mut pump)
         .await
         .is_err()
     {
@@ -475,6 +525,10 @@ where
         Ok(response)
     };
     let mut ws_config = WebSocketConfig::default();
+    // Explicit WS-internal buffers; the tungstenite 128 KiB defaults dominate
+    // per-connection memory at the global 4096 connection cap.
+    ws_config.read_buffer_size = WS_INTERNAL_BUFFER;
+    ws_config.write_buffer_size = WS_INTERNAL_BUFFER;
     ws_config.max_message_size = Some(config.max_message_bytes);
     ws_config.max_frame_size = Some(config.max_message_bytes);
     let limited = HeaderLimitedStream {
@@ -507,11 +561,13 @@ fn ws_to_io<S>(
     ws: WebSocketStream<S>,
     buffer_size: usize,
     heartbeat: Duration,
+    drain: Duration,
 ) -> (tokio::io::DuplexStream, tokio::task::JoinHandle<()>)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let capacity = buffer_size.max(1024);
+    let frame_size = WS_INTERNAL_BUFFER.min(capacity);
     let (app, pump_io) = tokio::io::duplex(capacity);
     let join = tokio::spawn(async move {
         let (mut app_reader, mut app_writer) = tokio::io::split(pump_io);
@@ -543,7 +599,14 @@ where
                     Some(Ok(Message::Ping(data))) => {
                         let _ = control_tx.try_send(Message::Pong(data));
                     }
-                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                    Some(Ok(Message::Close(_))) => {
+                        // Client Close: reply and stop the outbound loop now
+                        // instead of waiting for app EOF / the drain timeout
+                        // (m4). tungstenite allows sending Close after receiving.
+                        let _ = control_tx.try_send(Message::Close(None));
+                        break;
+                    }
+                    None | Some(Err(_)) => break,
                     Some(Ok(_)) => {}
                 }
             }
@@ -551,24 +614,26 @@ where
         };
         let outbound_activity = last_activity.clone();
         let outbound = async move {
-            let mut buffer = vec![0u8; capacity];
+            let mut buffer = BytesMut::with_capacity(frame_size);
             let mut heartbeat_timer = (!heartbeat.is_zero()).then(|| {
                 tokio::time::interval_at(tokio::time::Instant::now() + heartbeat, heartbeat)
             });
             loop {
                 tokio::select! {
-                    read = app_reader.read(&mut buffer) => {
+                    read = app_reader.read_buf(&mut buffer) => {
                         match read {
                             Ok(0) => {
+                                // Origin FIN: send Close but keep reading until the
+                                // peer confirms; inbound keeps draining the tail.
                                 let _ = ws_sink.send(Message::Close(None)).await;
                                 break;
                             }
                             Ok(read) => {
-                                if ws_sink
-                                    .send(Message::Binary(buffer[..read].to_vec().into()))
-                                    .await
-                                    .is_err()
-                                {
+                                // O(1) hand-off: the frame owns the filled prefix;
+                                // no per-frame `to_vec` memcpy.
+                                let chunk = buffer.split_to(read).freeze();
+                                buffer.reserve(frame_size);
+                                if ws_sink.send(Message::Binary(chunk)).await.is_err() {
                                     break;
                                 }
                                 *outbound_activity.lock() = Instant::now();
@@ -579,7 +644,13 @@ where
                     control = control_rx.recv() => {
                         match control {
                             Some(message) => {
+                                let closing = matches!(&message, Message::Close(_));
                                 if ws_sink.send(message).await.is_err() {
+                                    break;
+                                }
+                                if closing {
+                                    // Close handshake initiated; converge
+                                    // immediately (m4).
                                     break;
                                 }
                             }
@@ -604,10 +675,22 @@ where
             }
             let _ = ws_sink.close().await;
         };
-        tokio::select! {
-            () = inbound => {}
-            () = outbound => {}
-        }
+        tokio::pin!(inbound);
+        tokio::pin!(outbound);
+        // Half-close drain state machine (P2-9): the first direction to finish
+        // must not discard the other. Client Close/EOF shuts the app write side
+        // and waits for in-flight downstream data; origin EOF sends a Close and
+        // keeps reading the client's tail until it confirms. The second phase is
+        // bounded by `drain`.
+        let inbound_first = tokio::select! {
+            () = &mut inbound => true,
+            () = &mut outbound => false,
+        };
+        let _ = if inbound_first {
+            tokio::time::timeout(drain, &mut outbound).await
+        } else {
+            tokio::time::timeout(drain, &mut inbound).await
+        };
     });
     (app, join)
 }
@@ -736,6 +819,7 @@ mod tests {
             node: Arc::new(node_fixture()),
             encryption: None,
             cancel: CancellationToken::new(),
+            dns: Default::default(),
         })
     }
 
@@ -857,6 +941,7 @@ mod tests {
             Arc::new(config),
             vless_context(Uuid::new_v4()),
             cancel.clone(),
+            TaskTracker::new(),
         )
         .await
         .unwrap();
@@ -940,9 +1025,14 @@ mod tests {
         let config =
             Arc::new(ListenerConfig::from_node(&node, &runtime(), &manager, None).unwrap());
         let cancel = CancellationToken::new();
-        let listener = NodeListener::start(config, vless_context(uuid), cancel.clone())
-            .await
-            .unwrap();
+        let listener = NodeListener::start(
+            config,
+            vless_context(uuid),
+            cancel.clone(),
+            TaskTracker::new(),
+        )
+        .await
+        .unwrap();
         let port = listener.local_addr.port();
         let early = ipv4_request(uuid, 1, echo_port, b"hello");
         let early_raw = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&early);
@@ -1020,11 +1110,17 @@ mod tests {
             bind: "127.0.0.1:0".parse().unwrap(),
             connection_limit: None,
             fallback: false,
+            tcp_keepalive: Duration::ZERO,
         });
         let cancel = CancellationToken::new();
-        let bridge = BridgeListener::start(config, vless_context(uuid), cancel.clone())
-            .await
-            .unwrap();
+        let bridge = BridgeListener::start(
+            config,
+            vless_context(uuid),
+            cancel.clone(),
+            TaskTracker::new(),
+        )
+        .await
+        .unwrap();
         let port = bridge.local_addr.port();
 
         let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
@@ -1084,9 +1180,14 @@ mod tests {
         let config =
             Arc::new(ListenerConfig::from_node(&node, &runtime(), &manager, None).unwrap());
         let cancel = CancellationToken::new();
-        let listener = NodeListener::start(config, vless_context(uuid), cancel.clone())
-            .await
-            .unwrap();
+        let listener = NodeListener::start(
+            config,
+            vless_context(uuid),
+            cancel.clone(),
+            TaskTracker::new(),
+        )
+        .await
+        .unwrap();
         let port = listener.local_addr.port();
         let mut request = format!("ws://127.0.0.1:{port}/cdn-api")
             .into_client_request()
@@ -1141,9 +1242,14 @@ mod tests {
         let config =
             Arc::new(ListenerConfig::from_node(&node, &runtime(), &manager, None).unwrap());
         let cancel = CancellationToken::new();
-        let listener = NodeListener::start(config, vless_context(uuid), cancel.clone())
-            .await
-            .unwrap();
+        let listener = NodeListener::start(
+            config,
+            vless_context(uuid),
+            cancel.clone(),
+            TaskTracker::new(),
+        )
+        .await
+        .unwrap();
         let port = listener.local_addr.port();
         let mut request = format!("ws://127.0.0.1:{port}/cdn-api")
             .into_client_request()
@@ -1194,13 +1300,23 @@ mod tests {
         let mut runtime = runtime();
         runtime.max_connections = 1;
         let config = Arc::new(
-            ListenerConfig::from_node(&node, &runtime, &manager, Some(Arc::new(Semaphore::new(1))))
-                .unwrap(),
+            ListenerConfig::from_node(
+                &node,
+                &runtime,
+                &manager,
+                Some(Arc::new(ConnectionLimiter::new(1))),
+            )
+            .unwrap(),
         );
         let cancel = CancellationToken::new();
-        let listener = NodeListener::start(config, vless_context(Uuid::new_v4()), cancel.clone())
-            .await
-            .unwrap();
+        let listener = NodeListener::start(
+            config,
+            vless_context(Uuid::new_v4()),
+            cancel.clone(),
+            TaskTracker::new(),
+        )
+        .await
+        .unwrap();
         let port = listener.local_addr.port();
         let mut first = format!("ws://127.0.0.1:{port}/cdn-api")
             .into_client_request()
@@ -1230,9 +1346,14 @@ mod tests {
         runtime.ws_max_header_bytes = 1024;
         let config = Arc::new(ListenerConfig::from_node(&node, &runtime, &manager, None).unwrap());
         let cancel = CancellationToken::new();
-        let listener = NodeListener::start(config, vless_context(Uuid::new_v4()), cancel.clone())
-            .await
-            .unwrap();
+        let listener = NodeListener::start(
+            config,
+            vless_context(Uuid::new_v4()),
+            cancel.clone(),
+            TaskTracker::new(),
+        )
+        .await
+        .unwrap();
         let port = listener.local_addr.port();
         let request = format!("ws://127.0.0.1:{port}/cdn-api")
             .into_client_request()
@@ -1256,9 +1377,14 @@ mod tests {
         runtime.drain_timeout_secs = 1;
         let config = Arc::new(ListenerConfig::from_node(&node, &runtime, &manager, None).unwrap());
         let cancel = CancellationToken::new();
-        let listener = NodeListener::start(config, vless_context(Uuid::new_v4()), cancel.clone())
-            .await
-            .unwrap();
+        let listener = NodeListener::start(
+            config,
+            vless_context(Uuid::new_v4()),
+            cancel.clone(),
+            TaskTracker::new(),
+        )
+        .await
+        .unwrap();
         let port = listener.local_addr.port();
         let mut request = format!("ws://127.0.0.1:{port}/cdn-api")
             .into_client_request()
@@ -1290,7 +1416,7 @@ mod tests {
         let manager = TlsManager::new();
         let node = node_fixture();
         manager.apply_node(&node, &runtime()).unwrap();
-        let limit = Some(Arc::new(Semaphore::new(1)));
+        let limit = Some(Arc::new(ConnectionLimiter::new(1)));
         let first_config = Arc::new(
             ListenerConfig::from_node(&node, &runtime(), &manager, limit.clone()).unwrap(),
         );
@@ -1301,6 +1427,7 @@ mod tests {
             first_config,
             vless_context(Uuid::new_v4()),
             cancel.child_token(),
+            TaskTracker::new(),
         )
         .await
         .unwrap();
@@ -1308,6 +1435,7 @@ mod tests {
             second_config,
             vless_context(Uuid::new_v4()),
             cancel.child_token(),
+            TaskTracker::new(),
         )
         .await
         .unwrap();
@@ -1338,9 +1466,10 @@ mod tests {
         let context = vless_context(Uuid::new_v4());
         let node_cancel = context.cancel.clone();
         let listener_cancel = CancellationToken::new();
-        let listener = NodeListener::start(config, context, listener_cancel.clone())
-            .await
-            .unwrap();
+        let listener =
+            NodeListener::start(config, context, listener_cancel.clone(), TaskTracker::new())
+                .await
+                .unwrap();
         let port = listener.local_addr.port();
         let mut request = format!("ws://127.0.0.1:{port}/cdn-api")
             .into_client_request()
@@ -1391,9 +1520,14 @@ mod tests {
         let config =
             Arc::new(ListenerConfig::from_node(&node, &runtime(), &manager, None).unwrap());
         let cancel = CancellationToken::new();
-        let listener = NodeListener::start(config, vless_context(uuid), cancel.child_token())
-            .await
-            .unwrap();
+        let listener = NodeListener::start(
+            config,
+            vless_context(uuid),
+            cancel.child_token(),
+            TaskTracker::new(),
+        )
+        .await
+        .unwrap();
         let port = listener.local_addr.port();
         let mut request = format!("ws://127.0.0.1:{port}/cdn-api")
             .into_client_request()
@@ -1968,9 +2102,14 @@ mod tests {
         let config =
             Arc::new(ListenerConfig::from_node(&node, &runtime(), &manager, None).unwrap());
         let cancel = CancellationToken::new();
-        let listener = NodeListener::start(config, vless_context(Uuid::new_v4()), cancel.clone())
-            .await
-            .unwrap();
+        let listener = NodeListener::start(
+            config,
+            vless_context(Uuid::new_v4()),
+            cancel.clone(),
+            TaskTracker::new(),
+        )
+        .await
+        .unwrap();
         let port = listener.local_addr.port();
         let request = format!("ws://127.0.0.1:{port}/wrong")
             .into_client_request()
@@ -1985,5 +2124,112 @@ mod tests {
         assert!(tokio_tungstenite::connect_async(request).await.is_err());
         cancel.cancel();
         listener.wait().await;
+    }
+
+    async fn websocket_pair() -> (
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = tokio::spawn(async move {
+            let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/"))
+                .await
+                .unwrap();
+            ws
+        });
+        let (stream, _) = listener.accept().await.unwrap();
+        let server = tokio_tungstenite::accept_async(stream).await.unwrap();
+        (client.await.unwrap(), server)
+    }
+
+    #[tokio::test]
+    async fn websocket_origin_fin_does_not_truncate_client_tail() {
+        let (mut client_ws, server_ws) = websocket_pair().await;
+        let (app, pump) = ws_to_io(server_ws, 32 * 1024, Duration::ZERO, Duration::from_secs(2));
+        let (mut app_reader, mut app_writer) = tokio::io::split(app);
+
+        client_ws
+            .send(Message::Binary(b"hello".to_vec().into()))
+            .await
+            .unwrap();
+        let mut first = [0u8; 5];
+        app_reader.read_exact(&mut first).await.unwrap();
+        assert_eq!(&first, b"hello");
+
+        // Origin FIN: the app write side shuts down while the client is still
+        // uploading; the WS pump must send Close but keep reading the tail.
+        app_writer.shutdown().await.unwrap();
+        client_ws
+            .send(Message::Binary(b"tail-1".to_vec().into()))
+            .await
+            .unwrap();
+        client_ws
+            .send(Message::Binary(b"tail-2".to_vec().into()))
+            .await
+            .unwrap();
+        let mut tail = [0u8; 12];
+        tokio::time::timeout(Duration::from_secs(2), app_reader.read_exact(&mut tail))
+            .await
+            .expect("tail upload must not be truncated")
+            .unwrap();
+        assert_eq!(&tail, b"tail-1tail-2");
+
+        // Client confirms the Close frame; the pump then finishes.
+        let _ = tokio::time::timeout(Duration::from_secs(2), client_ws.next()).await;
+        tokio::time::timeout(Duration::from_secs(3), pump)
+            .await
+            .expect("pump must stop after the close handshake")
+            .expect("pump task must not panic");
+    }
+
+    #[tokio::test]
+    async fn websocket_client_close_keeps_last_upload() {
+        let (mut client_ws, server_ws) = websocket_pair().await;
+        let (app, pump) = ws_to_io(server_ws, 32 * 1024, Duration::ZERO, Duration::from_secs(2));
+        let (mut app_reader, _app_writer) = tokio::io::split(app);
+
+        client_ws
+            .send(Message::Binary(b"last".to_vec().into()))
+            .await
+            .unwrap();
+        client_ws.close(None).await.unwrap();
+
+        let mut last = [0u8; 4];
+        tokio::time::timeout(Duration::from_secs(2), app_reader.read_exact(&mut last))
+            .await
+            .expect("final upload before Close must be delivered")
+            .unwrap();
+        assert_eq!(&last, b"last");
+        // EOF after the client Close.
+        let mut extra = [0u8; 1];
+        assert_eq!(app_reader.read(&mut extra).await.unwrap(), 0);
+        tokio::time::timeout(Duration::from_secs(3), pump)
+            .await
+            .expect("pump must finish after the client close")
+            .expect("pump task must not panic");
+    }
+
+    #[tokio::test]
+    async fn websocket_client_close_converges_without_waiting_for_drain() {
+        let (mut client_ws, server_ws) = websocket_pair().await;
+        // A 5 s drain: convergence after a client Close must not wait for it.
+        let (app, pump) = ws_to_io(server_ws, 32 * 1024, Duration::ZERO, Duration::from_secs(5));
+        // Keep the origin side idle (no EOF) by holding both halves.
+        let (_app_reader, _app_writer) = tokio::io::split(app);
+
+        let started = std::time::Instant::now();
+        client_ws.close(None).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), pump)
+            .await
+            .expect("pump must converge after the client Close")
+            .expect("pump task must not panic");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "Close must reply and converge promptly, not wait for drain: {:?}",
+            started.elapsed()
+        );
     }
 }

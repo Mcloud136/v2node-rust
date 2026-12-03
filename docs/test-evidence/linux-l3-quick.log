@@ -1,0 +1,16 @@
+C0e / L3 loopback benchmark - 127.0.0.1 TCP, no public network IO
+payload=1 MiB  rounds=5  ladder=[1, 8, 32]  full=false  rss_mib=Some(4.39453125)
+------------------------------------------------------------------------------------
+W11 connect + handshake  p50      926.3 us   p99     1996.7 us
+W12 1 MiB single session p50       8.19 ms   p99      45.47 ms   throughput p50    122.0 MiB/s
+date=2026-12-03,commit=unknown,language=rust,compiler=rustc,workload=W11,layer=L3,metric=connect_handshake,unit=us,p50=926.302,p99=1996.695,samples=5,notes="loopback tcp, 4 workers"
+date=2026-12-03,commit=unknown,language=rust,compiler=rustc,workload=W12,layer=L3,metric=single_session_transfer,unit=ms,p50=8.195,p99=45.473,samples=5,notes="1 MiB payload, loopback tcp"
+------------------------------------------------------------------------------------
+W13 connection ladder (4 workers, 5-round samples)
+     1 sessions  p50     6.75 ms  p99    47.01 ms  throughput p50    148.2 MiB/s
+date=2026-12-03,commit=unknown,language=rust,compiler=rustc,workload=W13,layer=L3,metric=ladder_1_completion,unit=ms,p50=6.750,p99=47.010,samples=5,notes="workers=4,sessions=1,payload_mib=1"
+     8 sessions  p50     9.50 ms  p99    12.83 ms  throughput p50    841.9 MiB/s
+date=2026-12-03,commit=unknown,language=rust,compiler=rustc,workload=W13,layer=L3,metric=ladder_8_completion,unit=ms,p50=9.503,p99=12.825,samples=5,notes="workers=4,sessions=8,payload_mib=1"
+    32 sessions  p50    85.27 ms  p99    91.63 ms  throughput p50    375.3 MiB/s
+date=2026-12-03,commit=unknown,language=rust,compiler=rustc,workload=W13,layer=L3,metric=ladder_32_completion,unit=ms,p50=85.269,p99=91.625,samples=5,notes="workers=4,sessions=32,payload_mib=1"
+rss_mib=11.3

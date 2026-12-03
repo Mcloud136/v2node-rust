@@ -108,6 +108,22 @@ impl XrayApi for XrayGrpcApi {
         Ok(())
     }
 
+    async fn add_outbound_fresh(
+        &self,
+        tag: &str,
+        uuid: Uuid,
+        bridge_port: u16,
+        encryption: &str,
+    ) -> Result<()> {
+        // Sidecar restarted empty: no remove-before-add is needed.
+        let mut client = self.handler.clone();
+        client
+            .add_outbound(add_outbound_request(tag, uuid, bridge_port, encryption)?)
+            .await
+            .context("xray add_outbound")?;
+        Ok(())
+    }
+
     async fn remove_outbound(&self, tag: &str) -> Result<()> {
         let mut client = self.handler.clone();
         client
@@ -136,6 +152,15 @@ impl XrayApi for XrayGrpcApi {
         Ok(())
     }
 
+    async fn add_routing_fresh(&self, tag: &str, email: &str, outbound_tag: &str) -> Result<()> {
+        let mut client = self.routing.clone();
+        client
+            .add_rule(add_rule_request(tag, email, outbound_tag))
+            .await
+            .context("xray add_rule")?;
+        Ok(())
+    }
+
     async fn remove_routing(&self, tag: &str) -> Result<()> {
         let mut client = self.routing.clone();
         client
@@ -155,6 +180,15 @@ impl XrayApi for XrayGrpcApi {
         {
             tracing::debug!(email, error = %error, "xray user absent before upsert");
         }
+        client
+            .alter_inbound(add_user_request(&self.inbound_tag, email, uuid)?)
+            .await
+            .context("xray add inbound user")?;
+        Ok(())
+    }
+
+    async fn add_inbound_user_fresh(&self, email: &str, uuid: Uuid) -> Result<()> {
+        let mut client = self.handler.clone();
         client
             .alter_inbound(add_user_request(&self.inbound_tag, email, uuid)?)
             .await

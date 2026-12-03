@@ -1,0 +1,18 @@
+C0e / L3 loopback benchmark - 127.0.0.1 TCP, no public network IO
+payload=1 MiB  rounds=3  ladder=[1, 40, 200, 1000]  full=true  rss_mib=Some(4.375)
+------------------------------------------------------------------------------------
+W11 connect + handshake  p50      940.3 us   p99     1130.7 us
+W12 1 MiB single session p50       3.86 ms   p99       4.02 ms   throughput p50    259.3 MiB/s
+date=2026-12-03,commit=unknown,language=rust,compiler=rustc,workload=W11,layer=L3,metric=connect_handshake,unit=us,p50=940.292,p99=1130.681,samples=3,notes="loopback tcp, 4 workers"
+date=2026-12-03,commit=unknown,language=rust,compiler=rustc,workload=W12,layer=L3,metric=single_session_transfer,unit=ms,p50=3.857,p99=4.019,samples=3,notes="1 MiB payload, loopback tcp"
+------------------------------------------------------------------------------------
+W13 connection ladder (4 workers, 3-round samples)
+     1 sessions  p50    45.06 ms  p99    45.94 ms  throughput p50     22.2 MiB/s
+date=2026-12-03,commit=unknown,language=rust,compiler=rustc,workload=W13,layer=L3,metric=ladder_1_completion,unit=ms,p50=45.057,p99=45.938,samples=3,notes="workers=4,sessions=1,payload_mib=1"
+    40 sessions  p50    95.33 ms  p99   103.61 ms  throughput p50    419.6 MiB/s
+date=2026-12-03,commit=unknown,language=rust,compiler=rustc,workload=W13,layer=L3,metric=ladder_40_completion,unit=ms,p50=95.327,p99=103.607,samples=3,notes="workers=4,sessions=40,payload_mib=1"
+   200 sessions  p50   316.48 ms  p99   322.36 ms  throughput p50    632.0 MiB/s
+date=2026-12-03,commit=unknown,language=rust,compiler=rustc,workload=W13,layer=L3,metric=ladder_200_completion,unit=ms,p50=316.480,p99=322.365,samples=3,notes="workers=4,sessions=200,payload_mib=1"
+  1000 sessions  p50  1596.85 ms  p99  1602.99 ms  throughput p50    626.2 MiB/s
+date=2026-12-03,commit=unknown,language=rust,compiler=rustc,workload=W13,layer=L3,metric=ladder_1000_completion,unit=ms,p50=1596.854,p99=1602.993,samples=3,notes="workers=4,sessions=1000,payload_mib=1"
+rss_mib=8.5

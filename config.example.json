@@ -44,7 +44,9 @@
     "TlsMaxVersion": "1.3",
     "TlsAlpn": ["http/1.1"],
     "TlsSessionResumption": false,
-    "CertReloadIntervalSecs": 60
+    "CertReloadIntervalSecs": 60,
+    "TcpKeepaliveSecs": 60,
+    "DnsCacheTtlSecs": 30
   },
   "Acme": {
     "DirectoryUrl": "https://acme-staging-v02.api.letsencrypt.org/directory",

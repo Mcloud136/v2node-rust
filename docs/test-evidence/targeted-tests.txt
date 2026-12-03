@@ -1,0 +1,112 @@
+# Targeted regression tests (Windows local, debug)
+# generated 2026-12-03T17:49:09Z
+
+## filter: dns_cache
+test vless::tests::dns_cache_is_lru_bounded ... ok
+test vless::tests::dns_cache_invalidate_drops_entry ... ok
+test vless::tests::dns_cache_negative_entries_short_circuit_failures ... ok
+test vless::tests::dns_cache_rejects_and_caches_private_only_answers ... ok
+test vless::tests::dns_cache_caches_positive_answers_and_expires ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 137 filtered out; finished in 0.08s
+
+## filter: spool
+test node::tests::spool_format_stays_version_compatible ... ok
+test node::tests::spool_keeps_not_sent_and_drops_stale_unknown ... ok
+test node::tests::spool_writer_is_single_flight_and_flushes_latest ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 139 filtered out; finished in 0.00s
+
+## filter: merge_
+test node::tests::merge_collapses_adjacent_not_sent_only ... ok
+test node::tests::merge_respects_user_limit ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 140 filtered out; finished in 0.00s
+
+## filter: retry_backoff
+test node::tests::retry_backoff_grows_and_caps ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 141 filtered out; finished in 0.00s
+
+## filter: outcome_429
+test node::tests::outcome_429_returns_to_not_sent_with_backoff ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 141 filtered out; finished in 0.00s
+
+## filter: unknown_
+test node::tests::unknown_batches_never_downgrade_after_429 ... ok
+test node::tests::unknown_outcome_is_replayed_only_with_idempotency ... ok
+test listener::tests::xhttp_bridge_accepts_tcp_rejects_udp_and_unknown_uuid ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 139 filtered out; finished in 0.01s
+
+## filter: permanent_failure
+test node::tests::permanent_failure_drops_batch ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 141 filtered out; finished in 0.00s
+
+## filter: take_next
+test node::tests::take_next_waits_for_backoff_and_marks_sending ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 141 filtered out; finished in 0.00s
+
+## filter: tracker_drain
+test node::tests::tracker_drain_times_out_then_force_cancel_finishes ... ok
+test node::tests::tracker_drain_waits_for_sessions ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 140 filtered out; finished in 0.05s
+
+## filter: connection_limit
+test node::tests::connection_limit_adjusts_in_place ... ok
+test node::tests::connection_limit_shrink_never_cuts_live_sessions ... ok
+test listener::tests::connection_limit_rejects_extra_connections ... ok
+test listener::tests::shared_connection_limit_spans_listeners ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 138 filtered out; finished in 0.01s
+
+## filter: websocket_
+test listener::tests::websocket_client_close_keeps_last_upload ... ok
+test listener::tests::oversized_websocket_headers_are_rejected ... ok
+test listener::tests::websocket_vless_tcp_and_early_data ... ok
+test listener::tests::websocket_large_bidirectional_transfer_does_not_deadlock ... ok
+test listener::tests::websocket_bidirectional_streaming_does_not_deadlock ... ok
+test listener::tests::websocket_origin_fin_does_not_truncate_client_tail ... ok
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 136 filtered out; finished in 2.00s
+
+## filter: vless_header
+test vless::tests::truncated_vless_header_fails_without_hanging ... ok
+test vless::tests::vless_header_addons_are_rejected_in_one_read ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 140 filtered out; finished in 0.00s
+
+## filter: truncated_vless
+test vless::tests::truncated_vless_header_fails_without_hanging ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 141 filtered out; finished in 0.00s
+
+## filter: pooled_buffers
+test buffers::tests::pooled_buffers_are_reused_with_the_requested_size ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 141 filtered out; finished in 0.00s
+
+## filter: accept_backoff
+test backoff::tests::accept_backoff_doubles_and_caps ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out; finished in 0.00s
+
+## filter: watcher_snapshot
+test config::tests::watcher_snapshot_reports_unreadable_without_updating ... ok
+test config::tests::watcher_snapshot_skips_unchanged_file ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 140 filtered out; finished in 0.00s
+
+## filter: stat_fingerprint
+test config::tests::stat_fingerprint_detects_changes ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 141 filtered out; finished in 0.00s
+
+## filter: connect_happy
+test vless::tests::connect_happy_fails_over_within_one_budget ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 141 filtered out; finished in 0.30s
+
+## filter: tcp_keepalive
+test net::tests::tcp_keepalive_is_enabled_on_accepted_stream ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out; finished in 0.00s
+
+## filter: session_resumption
+test tls::tests::session_resumption_is_disabled_by_default ... ok
+test tls::tests::session_resumption_issues_usable_tickets_when_enabled ... ok
+test tls::tests::session_resumption_does_not_affect_certificate_loading ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 139 filtered out; finished in 0.02s
+
+## filter: node_shutdown
+test listener::tests::node_shutdown_closes_inflight_connections ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 141 filtered out; finished in 0.01s
+
+## filter: traffic_status
+test panel::tests::traffic_status_classification_matches_retry_policy ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 141 filtered out; finished in 0.00s

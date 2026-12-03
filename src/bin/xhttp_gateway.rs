@@ -28,10 +28,16 @@ use rustls::ServerConfig;
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 use tracing::{debug, info, warn};
+use v2node_rust::backoff::{AcceptBackoff, LogLimiter};
 use v2node_rust::public_ip::is_public_client_ip;
 
 type BoxError = Box<dyn Error + Send + Sync>;
 type ProxyBody = BoxBody<Bytes, BoxError>;
+
+/// Bound the TLS handshake so half-open clients cannot pin an fd forever.
+const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+static ACCEPT_LOG: LogLimiter = LogLimiter::new(Duration::from_secs(5));
+static TLS_TIMEOUT_LOG: LogLimiter = LogLimiter::new(Duration::from_secs(5));
 
 #[derive(Debug, Parser)]
 #[command(about = "Loopback HTTP/2 gateway that sanitizes X-Forwarded-For")]
@@ -99,8 +105,26 @@ async fn main() -> Result<()> {
         .build(connector);
     let upstream = Arc::new(upstream);
 
+    let mut backoff = AcceptBackoff::new();
     loop {
-        let (stream, peer) = listener.accept().await.context("accept gateway peer")?;
+        let (stream, peer) = match listener.accept().await {
+            Ok(value) => {
+                backoff.reset();
+                value
+            }
+            Err(error) => {
+                // Never exit the gateway on a transient accept error.
+                if let Some(suppressed) = ACCEPT_LOG.allow() {
+                    warn!(
+                        error = %error,
+                        suppressed,
+                        "gateway accept failed; retrying with backoff"
+                    );
+                }
+                tokio::time::sleep(backoff.next_delay()).await;
+                continue;
+            }
+        };
         if !peer.ip().is_loopback() {
             continue;
         }
@@ -109,13 +133,26 @@ async fn main() -> Result<()> {
         let upstream = upstream.clone();
         let marker = marker.clone();
         tokio::spawn(async move {
-            let tls_stream = match acceptor.accept(stream).await {
-                Ok(stream) => stream,
-                Err(error) => {
-                    log_tls_error(peer, &error);
-                    return;
-                }
-            };
+            let tls_stream =
+                match tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
+                    Ok(Ok(stream)) => stream,
+                    Ok(Err(error)) => {
+                        log_tls_error(peer, &error);
+                        return;
+                    }
+                    Err(_) => {
+                        // Half-open clients can time out in bulk; keep the
+                        // warning but rate-limit it (m6).
+                        if let Some(suppressed) = TLS_TIMEOUT_LOG.allow() {
+                            warn!(
+                                peer = %peer,
+                                suppressed,
+                                "gateway TLS handshake timeout"
+                            );
+                        }
+                        return;
+                    }
+                };
             let service = service_fn(move |request| {
                 handle(request, client.clone(), upstream.clone(), marker.clone())
             });

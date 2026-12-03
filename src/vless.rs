@@ -1,5 +1,8 @@
 use anyhow::{Context, Result, anyhow, bail};
+use futures::stream::{FuturesUnordered, StreamExt};
+use parking_lot::Mutex as ParkingMutex;
 use std::{
+    collections::{HashMap, VecDeque},
     net::{IpAddr, SocketAddr},
     pin::Pin,
     sync::{
@@ -12,13 +15,14 @@ use std::{
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
     net::{TcpStream, UdpSocket, lookup_host},
-    time::{sleep, timeout},
+    time::{sleep, timeout, timeout_at},
 };
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
 use uuid::Uuid;
 
 use crate::{
+    buffers::PooledBuffer,
     config::RuntimeConfig,
     encryption::EncryptionServer,
     panel::NodeInfo,
@@ -32,6 +36,8 @@ pub struct VlessContext {
     pub node: Arc<NodeInfo>,
     pub encryption: Option<Arc<EncryptionServer>>,
     pub cancel: CancellationToken,
+    /// Process-local DNS cache shared by TCP and UDP target resolution.
+    pub dns: DnsCache,
 }
 
 static ACTIVITY_EPOCH: OnceLock<Instant> = OnceLock::new();
@@ -209,33 +215,37 @@ async fn read_vless_request<R: AsyncRead + Unpin>(
     reader: &mut R,
     context: &VlessContext,
 ) -> Result<(Uuid, UserEntry, u8, u16, TargetAddress)> {
-    let version = reader.read_u8().await.context("read VLESS version")?;
+    // The fixed VLESS header is 22 bytes (ver + uuid + addon_len + cmd + port +
+    // address type). Read it in one syscall/await instead of six.
+    const FIXED_HEADER: usize = 22;
+    let mut header = [0u8; FIXED_HEADER];
+    reader
+        .read_exact(&mut header)
+        .await
+        .context("read VLESS header")?;
+    let version = header[0];
     if version != 0 {
         bail!("unsupported VLESS version {version}");
     }
     let mut id = [0u8; 16];
-    reader
-        .read_exact(&mut id)
-        .await
-        .context("read VLESS user id")?;
+    id.copy_from_slice(&header[1..17]);
     let uuid = Uuid::from_bytes(id);
     let user = context
         .state
         .users
         .get(&uuid)
         .ok_or_else(|| anyhow!("invalid VLESS user"))?;
-    let addon_len = reader.read_u8().await.context("read VLESS addons length")?;
+    let addon_len = header[17];
     if addon_len != 0 {
         bail!("VLESS addons/flow are not supported in M1");
     }
-    let command = reader.read_u8().await.context("read VLESS command")?;
-    let port = reader.read_u16().await.context("read VLESS port")?;
-    let address = read_address(reader).await?;
+    let command = header[18];
+    let port = u16::from_be_bytes([header[19], header[20]]);
+    let address = read_address(reader, header[21]).await?;
     Ok((uuid, user, command, port, address))
 }
 
-async fn read_address<R: AsyncRead + Unpin>(reader: &mut R) -> Result<TargetAddress> {
-    let kind = reader.read_u8().await.context("read VLESS address type")?;
+async fn read_address<R: AsyncRead + Unpin>(reader: &mut R, kind: u8) -> Result<TargetAddress> {
     match kind {
         1 => {
             let mut bytes = [0u8; 4];
@@ -260,33 +270,337 @@ async fn read_address<R: AsyncRead + Unpin>(reader: &mut R) -> Result<TargetAddr
     }
 }
 
+/// Default capacity of the process-local DNS cache.
+const DNS_CACHE_CAPACITY: usize = 4096;
+/// Negative results (lookup failure / all-private answers) are cached briefly.
+const DNS_NEGATIVE_TTL: Duration = Duration::from_secs(5);
+/// RFC 8305 staging delay: launch the next address candidate after 300 ms or
+/// as soon as the previous attempt fails, whichever comes first.
+const HAPPY_EYEBALLS_DELAY: Duration = Duration::from_millis(300);
+
+/// In-process DNS cache for VLESS target lookups (P1-2).
+///
+/// * Positive entries honour `Runtime.DnsCacheTtlSecs` (0 disables the cache).
+/// * Negative entries live for [`DNS_NEGATIVE_TTL`].
+/// * Only results that pass `is_public_target` (or all results when private
+///   targets are allowed) are cached.
+/// * Connection failures invalidate the entry immediately, so a cached bad
+///   address cannot stick for the full TTL.
+/// * The cache is owned by one `VlessContext`. Runtime changes (including
+///   `AllowPrivateTargets`) always build a fresh context with a fresh cache,
+///   so a single cache instance never mixes public/private filter policies;
+///   the key intentionally stays `(domain, port)`.
+#[derive(Clone)]
+pub struct DnsCache {
+    inner: Arc<ParkingMutex<DnsCacheInner>>,
+}
+
+struct DnsCacheInner {
+    entries: HashMap<(String, u16), DnsEntry>,
+    capacity: usize,
+    clock: u64,
+}
+
+#[derive(Clone)]
+enum DnsEntryValue {
+    Resolved(Arc<Vec<SocketAddr>>),
+    /// The resolver itself failed or timed out (distinct from a private-IP
+    /// rejection so log messages stay actionable).
+    LookupFailed,
+    /// The name resolved, but every address was rejected as private.
+    PrivateOnly,
+}
+
+struct DnsEntry {
+    value: DnsEntryValue,
+    expires: Instant,
+    last_used: u64,
+}
+
+impl Default for DnsCache {
+    fn default() -> Self {
+        Self::with_capacity(DNS_CACHE_CAPACITY)
+    }
+}
+
+impl DnsCache {
+    #[must_use]
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            inner: Arc::new(ParkingMutex::new(DnsCacheInner {
+                entries: HashMap::new(),
+                capacity,
+                clock: 0,
+            })),
+        }
+    }
+
+    fn get(&self, key: &(String, u16), now: Instant) -> Option<DnsEntryValue> {
+        let mut inner = self.inner.lock();
+        inner.clock = inner.clock.wrapping_add(1);
+        let clock = inner.clock;
+        match inner.entries.get_mut(key) {
+            Some(entry) if entry.expires > now => {
+                entry.last_used = clock;
+                Some(entry.value.clone())
+            }
+            Some(_) => {
+                inner.entries.remove(key);
+                None
+            }
+            None => None,
+        }
+    }
+
+    fn insert(&self, key: (String, u16), value: DnsEntryValue, ttl: Duration, now: Instant) {
+        let mut inner = self.inner.lock();
+        if inner.entries.len() >= inner.capacity && !inner.entries.contains_key(&key) {
+            // O(capacity) eviction scan; capacity is 4096 and inserts are rare.
+            if let Some(oldest) = inner
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(key, _)| key.clone())
+            {
+                inner.entries.remove(&oldest);
+            }
+        }
+        inner.clock = inner.clock.wrapping_add(1);
+        let last_used = inner.clock;
+        inner.entries.insert(
+            key,
+            DnsEntry {
+                value,
+                expires: now + ttl.max(Duration::from_millis(1)),
+                last_used,
+            },
+        );
+    }
+
+    /// Drop the entry for a domain after a connection failure.
+    pub fn invalidate(&self, domain: &str, port: u16) {
+        self.inner.lock().entries.remove(&(domain.to_owned(), port));
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.inner.lock().entries.len()
+    }
+}
+
 async fn resolve_targets(
     address: &TargetAddress,
     port: u16,
     context: &VlessContext,
+    deadline: tokio::time::Instant,
 ) -> Result<Vec<SocketAddr>> {
     let allow_private = context.runtime.allow_private_targets;
-    let mut targets = Vec::new();
     match address {
         TargetAddress::Ip(ip) => {
             if allow_private || is_public_target(*ip) {
-                targets.push(SocketAddr::new(*ip, port));
+                Ok(vec![SocketAddr::new(*ip, port)])
+            } else {
+                bail!("target {address}:{port} is private or unavailable")
             }
         }
         TargetAddress::Domain(domain) => {
-            let addrs = timeout(
-                Duration::from_secs(context.runtime.tcp_connect_timeout_secs),
-                lookup_host((domain.as_str(), port)),
+            let ttl_secs = context.runtime.dns_cache_ttl_secs;
+            let ttl = (ttl_secs > 0).then(|| Duration::from_secs(ttl_secs));
+            resolve_domain_cached(
+                &context.dns,
+                ttl,
+                domain,
+                port,
+                allow_private,
+                deadline,
+                || lookup_host((domain.as_str(), port)),
             )
             .await
-            .map_err(|_| anyhow!("DNS lookup timeout for {domain}"))??;
-            targets.extend(addrs.filter(|target| allow_private || is_public_target(target.ip())));
         }
     }
-    if targets.is_empty() {
-        bail!("target {address}:{port} is private or unavailable");
+}
+
+/// Cache-aware domain resolution with an injectable lookup for tests.
+async fn resolve_domain_cached<F, Fut, I>(
+    cache: &DnsCache,
+    ttl: Option<Duration>,
+    domain: &str,
+    port: u16,
+    allow_private: bool,
+    deadline: tokio::time::Instant,
+    lookup: F,
+) -> Result<Vec<SocketAddr>>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = std::io::Result<I>>,
+    I: Iterator<Item = SocketAddr>,
+{
+    let key = (domain.to_owned(), port);
+    if ttl.is_some()
+        && let Some(hit) = cache.get(&key, Instant::now())
+    {
+        return match hit {
+            DnsEntryValue::Resolved(addrs) if !addrs.is_empty() => Ok(addrs.as_ref().clone()),
+            DnsEntryValue::Resolved(_) | DnsEntryValue::PrivateOnly => {
+                bail!("target {domain}:{port} is private or unavailable")
+            }
+            DnsEntryValue::LookupFailed => {
+                bail!("DNS lookup for {domain} failed recently; retry later")
+            }
+        };
     }
-    Ok(targets)
+    let addrs = match timeout_at(deadline, lookup()).await {
+        Ok(Ok(addrs)) => addrs,
+        Ok(Err(error)) => {
+            if ttl.is_some() {
+                cache.insert(
+                    key,
+                    DnsEntryValue::LookupFailed,
+                    DNS_NEGATIVE_TTL,
+                    Instant::now(),
+                );
+            }
+            return Err(error).with_context(|| format!("DNS lookup failed for {domain}"));
+        }
+        Err(_) => {
+            if ttl.is_some() {
+                cache.insert(
+                    key,
+                    DnsEntryValue::LookupFailed,
+                    DNS_NEGATIVE_TTL,
+                    Instant::now(),
+                );
+            }
+            bail!("DNS lookup timeout for {domain}");
+        }
+    };
+    let public: Vec<SocketAddr> = addrs
+        .filter(|target| allow_private || is_public_target(target.ip()))
+        .collect();
+    if let Some(ttl) = ttl {
+        let value = if public.is_empty() {
+            DnsEntryValue::PrivateOnly
+        } else {
+            DnsEntryValue::Resolved(Arc::new(public.clone()))
+        };
+        cache.insert(key, value, ttl, Instant::now());
+    }
+    if public.is_empty() {
+        bail!("target {domain}:{port} is private or unavailable");
+    }
+    Ok(public)
+}
+
+/// Interleave IPv6/IPv4 candidates starting with the family of the first
+/// resolved address (RFC 8305 style).
+fn interleave_families(addrs: &[SocketAddr]) -> Vec<SocketAddr> {
+    if addrs.len() <= 1 {
+        return addrs.to_vec();
+    }
+    let first_v6 = addrs[0].is_ipv6();
+    let mut v6: VecDeque<SocketAddr> = addrs
+        .iter()
+        .filter(|addr| addr.is_ipv6())
+        .copied()
+        .collect();
+    let mut v4: VecDeque<SocketAddr> = addrs
+        .iter()
+        .filter(|addr| addr.is_ipv4())
+        .copied()
+        .collect();
+    let mut ordered = Vec::with_capacity(addrs.len());
+    let mut take_v6 = first_v6;
+    while !v6.is_empty() || !v4.is_empty() {
+        let pick = if take_v6 {
+            v6.pop_front().or_else(|| v4.pop_front())
+        } else {
+            v4.pop_front().or_else(|| v6.pop_front())
+        };
+        if let Some(addr) = pick {
+            ordered.push(addr);
+        }
+        take_v6 = !take_v6;
+    }
+    ordered
+}
+
+/// Boxed per-address connect attempt raced by [`connect_happy`].
+type ConnectAttempt = std::pin::Pin<
+    Box<dyn std::future::Future<Output = (SocketAddr, std::io::Result<TcpStream>)> + Send>,
+>;
+
+/// Race address candidates: the first starts immediately, others every
+/// [`HAPPY_EYEBALLS_DELAY`] or as soon as a previous attempt fails. The whole
+/// operation shares one deadline (the configured connect timeout), so N
+/// addresses no longer cost N × timeout.
+async fn connect_happy(
+    targets: &[SocketAddr],
+    deadline: tokio::time::Instant,
+) -> Result<TcpStream> {
+    let ordered = interleave_families(targets);
+    if ordered.is_empty() {
+        bail!("no usable address");
+    }
+    let mut in_flight: FuturesUnordered<ConnectAttempt> = FuturesUnordered::new();
+    let mut next = 0usize;
+    let mut last_error: Option<anyhow::Error> = None;
+    let delay = tokio::time::sleep(Duration::ZERO);
+    tokio::pin!(delay);
+    loop {
+        if in_flight.is_empty() && next >= ordered.len() {
+            return Err(last_error.unwrap_or_else(|| anyhow!("no usable address")));
+        }
+        let can_launch = next < ordered.len();
+        let mut launch = false;
+        if in_flight.is_empty() {
+            tokio::select! {
+                () = &mut delay, if can_launch => {
+                    launch = true;
+                }
+                () = tokio::time::sleep_until(deadline) => {
+                    return Err(last_error.unwrap_or_else(|| anyhow!("TCP connect timeout")));
+                }
+            }
+        } else {
+            tokio::select! {
+                result = in_flight.next() => {
+                    if let Some((target, result)) = result {
+                        match result {
+                            Ok(stream) => return Ok(stream),
+                            Err(error) => {
+                                // Failover: start the next candidate immediately.
+                                debug!(%target, %error, "tcp connect attempt failed");
+                                last_error = Some(anyhow!("connect {target}: {error}"));
+                                launch = true;
+                            }
+                        }
+                    }
+                }
+                () = &mut delay, if can_launch => {
+                    launch = true;
+                }
+                () = tokio::time::sleep_until(deadline) => {
+                    return Err(last_error.unwrap_or_else(|| anyhow!("TCP connect timeout")));
+                }
+            }
+        }
+        if launch && next < ordered.len() {
+            let target = ordered[next];
+            next += 1;
+            // Admission log for the race: lets diagnostics prove which
+            // addresses were attempted (including a blackholed first address).
+            debug!(%target, "tcp connect attempt");
+            in_flight.push(Box::pin(async move {
+                let result = TcpStream::connect(target).await;
+                (target, result)
+            }));
+            if next < ordered.len() {
+                delay
+                    .as_mut()
+                    .reset(tokio::time::Instant::now() + HAPPY_EYEBALLS_DELAY);
+            }
+        }
+    }
 }
 
 fn is_public_target(ip: IpAddr) -> bool {
@@ -315,6 +629,32 @@ fn is_public_target(ip: IpAddr) -> bool {
     }
 }
 
+/// Resolve and connect to a VLESS target under one shared connect budget.
+///
+/// A failed connection for a domain target invalidates the DNS cache entry
+/// immediately so a stale/bad address cannot stick for the full TTL.
+async fn open_target_connection(
+    address: &TargetAddress,
+    port: u16,
+    context: &VlessContext,
+) -> Result<TcpStream> {
+    let budget = Duration::from_secs(context.runtime.tcp_connect_timeout_secs);
+    let deadline = tokio::time::Instant::now() + budget;
+    let targets = resolve_targets(address, port, context, deadline).await?;
+    match connect_happy(&targets, deadline).await {
+        Ok(stream) => {
+            stream.set_nodelay(true).ok();
+            Ok(stream)
+        }
+        Err(error) => {
+            if let TargetAddress::Domain(domain) = address {
+                context.dns.invalidate(domain, port);
+            }
+            Err(error)
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn relay_tcp<R, W>(
     reader: &mut R,
@@ -330,32 +670,7 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let targets = resolve_targets(&address, port, context.as_ref()).await?;
-    let mut stream = None;
-    let mut last_error = None;
-    for target in targets {
-        match timeout(
-            Duration::from_secs(context.runtime.tcp_connect_timeout_secs),
-            TcpStream::connect(target),
-        )
-        .await
-        {
-            Ok(Ok(connected)) => {
-                stream = Some(connected);
-                break;
-            }
-            Ok(Err(error)) => {
-                last_error = Some(anyhow!("connect {target}: {error}"));
-            }
-            Err(_) => {
-                last_error = Some(anyhow!("TCP connect timeout for {target}"));
-            }
-        }
-    }
-    let stream = stream.ok_or_else(|| {
-        last_error.unwrap_or_else(|| anyhow!("no usable address for {address}:{port}"))
-    })?;
-    stream.set_nodelay(true).ok();
+    let stream = open_target_connection(&address, port, context.as_ref()).await?;
     let (mut outbound_reader, mut outbound_writer) = stream.into_split();
     let storage = context.state.counters.storage(uuid);
     let idle_secs = context.runtime.connection_idle_timeout_secs;
@@ -451,7 +766,7 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let mut buffer = vec![0u8; buffer_size.max(1024)];
+    let mut buffer = PooledBuffer::acquire(buffer_size.max(1024));
     loop {
         let read = tokio::select! {
             () = token.cancelled() => return Ok(PumpEnd::Cancelled),
@@ -529,7 +844,9 @@ where
 {
     let started = Instant::now();
     let target_text = format!("{address}:{port}");
-    let targets = resolve_targets(&address, port, context.as_ref())
+    let budget = Duration::from_secs(context.runtime.tcp_connect_timeout_secs);
+    let deadline = tokio::time::Instant::now() + budget;
+    let targets = resolve_targets(&address, port, context.as_ref(), deadline)
         .await
         .map_err(|error| udp_fail(uid, &target_text, "resolve", "resolve", started, &error))?;
     let target = targets
@@ -852,6 +1169,7 @@ mod tests {
             node: Arc::new(NodeInfo::default()),
             encryption: None,
             cancel: CancellationToken::new(),
+            dns: DnsCache::default(),
         })
     }
 
@@ -916,6 +1234,7 @@ mod tests {
             node: Arc::new(NodeInfo::default()),
             encryption: None,
             cancel: CancellationToken::new(),
+            dns: DnsCache::default(),
         });
         let (_client, server) = tokio::io::duplex(1024);
         let started = std::time::Instant::now();
@@ -944,6 +1263,7 @@ mod tests {
             node: Arc::new(NodeInfo::default()),
             encryption: None,
             cancel: CancellationToken::new(),
+            dns: DnsCache::default(),
         });
         let (mut client, server) = tokio::io::duplex(65536);
         let task = tokio::spawn(async move {
@@ -976,6 +1296,7 @@ mod tests {
             node: Arc::new(NodeInfo::default()),
             encryption: None,
             cancel: CancellationToken::new(),
+            dns: DnsCache::default(),
         });
         let (mut client, server) = tokio::io::duplex(65536);
         let task = tokio::spawn(async move {
@@ -1011,6 +1332,7 @@ mod tests {
             node: Arc::new(NodeInfo::default()),
             encryption: None,
             cancel: CancellationToken::new(),
+            dns: DnsCache::default(),
         });
         let mut cases: Vec<Vec<u8>> = Vec::new();
         cases.push(vec![1]); // bad version
@@ -1116,6 +1438,7 @@ mod tests {
             node: Arc::new(NodeInfo::default()),
             encryption: None,
             cancel: CancellationToken::new(),
+            dns: DnsCache::default(),
         });
         let (client, server) = tokio::io::duplex(65536);
         let task = tokio::spawn(async move {
@@ -1171,6 +1494,7 @@ mod tests {
             node: Arc::new(NodeInfo::default()),
             encryption: None,
             cancel: CancellationToken::new(),
+            dns: DnsCache::default(),
         });
         let (client, server) = tokio::io::duplex(65536);
         let task = tokio::spawn(async move {
@@ -1230,6 +1554,7 @@ mod tests {
             node: Arc::new(NodeInfo::default()),
             encryption: None,
             cancel: CancellationToken::new(),
+            dns: DnsCache::default(),
         });
         let (client, server) = tokio::io::duplex(65536);
         tokio::spawn(
@@ -1283,6 +1608,7 @@ mod tests {
             node: Arc::new(NodeInfo::default()),
             encryption: None,
             cancel: CancellationToken::new(),
+            dns: DnsCache::default(),
         });
         let (client, server) = tokio::io::duplex(65536);
         let task = tokio::spawn(async move {
@@ -1365,6 +1691,7 @@ mod tests {
             node: Arc::new(NodeInfo::default()),
             encryption: Some(server),
             cancel: CancellationToken::new(),
+            dns: DnsCache::default(),
         });
 
         let (client_net, server_net) = tokio::io::duplex(65536);
@@ -1429,6 +1756,7 @@ mod tests {
             node: Arc::new(NodeInfo::default()),
             encryption: None,
             cancel: CancellationToken::new(),
+            dns: DnsCache::default(),
         });
         let (client, server) = tokio::io::duplex(65536);
         tokio::spawn(
@@ -1555,6 +1883,7 @@ mod tests {
             node: Arc::new(NodeInfo::default()),
             encryption: None,
             cancel: CancellationToken::new(),
+            dns: DnsCache::default(),
         });
         context.state.users.apply(vec![(
             uuid,
@@ -1636,6 +1965,7 @@ mod tests {
             node: Arc::new(NodeInfo::default()),
             encryption: None,
             cancel: CancellationToken::new(),
+            dns: DnsCache::default(),
         });
         context.state.users.apply(vec![(
             uuid,
@@ -1665,5 +1995,418 @@ mod tests {
             result.unwrap().is_err(),
             "stalled write should fail the session"
         );
+    }
+
+    #[tokio::test]
+    async fn dns_cache_caches_positive_answers_and_expires() {
+        let cache = DnsCache::with_capacity(8);
+        let calls = Arc::new(AtomicU64::new(0));
+        let addr: SocketAddr = "93.184.216.34:443".parse().unwrap();
+        let lookup = |calls: Arc<AtomicU64>, addr: SocketAddr| {
+            move || {
+                let calls = calls.clone();
+                async move {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    Ok::<_, std::io::Error>(vec![addr].into_iter())
+                }
+            }
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        let ttl = Some(Duration::from_millis(50));
+        let first = resolve_domain_cached(
+            &cache,
+            ttl,
+            "cache.test",
+            443,
+            false,
+            deadline,
+            lookup(calls.clone(), addr),
+        )
+        .await
+        .unwrap();
+        assert_eq!(first, vec![addr]);
+        let second = resolve_domain_cached(
+            &cache,
+            ttl,
+            "cache.test",
+            443,
+            false,
+            deadline,
+            lookup(calls.clone(), addr),
+        )
+        .await
+        .unwrap();
+        assert_eq!(second, vec![addr]);
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            1,
+            "second lookup must hit the cache"
+        );
+        sleep(Duration::from_millis(80)).await;
+        let _ = resolve_domain_cached(
+            &cache,
+            ttl,
+            "cache.test",
+            443,
+            false,
+            deadline,
+            lookup(calls.clone(), addr),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            2,
+            "expired entry must be re-resolved"
+        );
+    }
+
+    #[tokio::test]
+    async fn dns_cache_negative_entries_short_circuit_failures() {
+        let cache = DnsCache::with_capacity(8);
+        let calls = Arc::new(AtomicU64::new(0));
+        let lookup = |calls: Arc<AtomicU64>| {
+            move || {
+                let calls = calls.clone();
+                async move {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    Err::<std::vec::IntoIter<SocketAddr>, std::io::Error>(std::io::Error::other(
+                        "resolver down",
+                    ))
+                }
+            }
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        let ttl = Some(Duration::from_secs(30));
+        assert!(
+            resolve_domain_cached(
+                &cache,
+                ttl,
+                "down.test",
+                80,
+                false,
+                deadline,
+                lookup(calls.clone())
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            resolve_domain_cached(
+                &cache,
+                ttl,
+                "down.test",
+                80,
+                false,
+                deadline,
+                lookup(calls.clone())
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            1,
+            "negative entry must be cached"
+        );
+    }
+
+    #[tokio::test]
+    async fn dns_cache_rejects_and_caches_private_only_answers() {
+        let cache = DnsCache::with_capacity(8);
+        let calls = Arc::new(AtomicU64::new(0));
+        let private: SocketAddr = "127.0.0.1:80".parse().unwrap();
+        let lookup = |calls: Arc<AtomicU64>| {
+            move || {
+                let calls = calls.clone();
+                async move {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    Ok::<_, std::io::Error>(vec![private].into_iter())
+                }
+            }
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        let ttl = Some(Duration::from_secs(30));
+        assert!(
+            resolve_domain_cached(
+                &cache,
+                ttl,
+                "private.test",
+                80,
+                false,
+                deadline,
+                lookup(calls.clone())
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            resolve_domain_cached(
+                &cache,
+                ttl,
+                "private.test",
+                80,
+                false,
+                deadline,
+                lookup(calls.clone())
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            1,
+            "private answers must not be re-resolved while cached"
+        );
+    }
+
+    #[test]
+    fn dns_cache_is_lru_bounded() {
+        let cache = DnsCache::with_capacity(2);
+        let now = Instant::now();
+        let addr: SocketAddr = "93.184.216.34:443".parse().unwrap();
+        let addrs = DnsEntryValue::Resolved(Arc::new(vec![addr]));
+        cache.insert(
+            ("a".to_owned(), 1),
+            addrs.clone(),
+            Duration::from_secs(30),
+            now,
+        );
+        cache.insert(
+            ("b".to_owned(), 2),
+            addrs.clone(),
+            Duration::from_secs(30),
+            now,
+        );
+        assert!(cache.get(&("a".to_owned(), 1), now).is_some());
+        cache.insert(("c".to_owned(), 3), addrs, Duration::from_secs(30), now);
+        assert_eq!(cache.len(), 2);
+        assert!(
+            cache.get(&("b".to_owned(), 2), now).is_none(),
+            "least recently used entry is evicted"
+        );
+        assert!(cache.get(&("a".to_owned(), 1), now).is_some());
+        assert!(cache.get(&("c".to_owned(), 3), now).is_some());
+    }
+
+    #[test]
+    fn dns_cache_invalidate_drops_entry() {
+        let cache = DnsCache::with_capacity(2);
+        let now = Instant::now();
+        let addr: SocketAddr = "93.184.216.34:443".parse().unwrap();
+        cache.insert(
+            ("bad".to_owned(), 1),
+            DnsEntryValue::Resolved(Arc::new(vec![addr])),
+            Duration::from_secs(30),
+            now,
+        );
+        assert_eq!(cache.len(), 1);
+        cache.invalidate("bad", 1);
+        assert_eq!(cache.len(), 0);
+    }
+
+    #[test]
+    fn interleave_prefers_first_family_and_alternates() {
+        let v6a: SocketAddr = "[2001:db8::1]:443".parse().unwrap();
+        let v6b: SocketAddr = "[2001:db8::2]:443".parse().unwrap();
+        let v4a: SocketAddr = "93.184.216.34:443".parse().unwrap();
+        let v4b: SocketAddr = "93.184.216.35:443".parse().unwrap();
+        assert_eq!(
+            interleave_families(&[v6a, v6b, v4a, v4b]),
+            vec![v6a, v4a, v6b, v4b]
+        );
+        assert_eq!(
+            interleave_families(&[v4a, v6a, v4b, v6b]),
+            vec![v4a, v6a, v4b, v6b]
+        );
+        assert_eq!(interleave_families(&[v4a]), vec![v4a]);
+    }
+
+    #[tokio::test]
+    async fn connect_happy_fails_over_within_one_budget() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let live = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = listener.accept().await;
+        });
+        // Bind then immediately drop a port so the first candidate refuses quickly.
+        let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let refused = closed.local_addr().unwrap();
+        drop(closed);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let stream = connect_happy(&[refused, live], deadline)
+            .await
+            .expect("must connect to the live address");
+        assert_eq!(stream.peer_addr().unwrap(), live);
+    }
+
+    #[tokio::test]
+    async fn negative_cache_messages_distinguish_lookup_failure_from_private_reject() {
+        let cache = DnsCache::with_capacity(8);
+        let calls = Arc::new(AtomicU64::new(0));
+        let failing = |calls: Arc<AtomicU64>| {
+            move || {
+                let calls = calls.clone();
+                async move {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    Err::<std::vec::IntoIter<SocketAddr>, std::io::Error>(std::io::Error::other(
+                        "resolver down",
+                    ))
+                }
+            }
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        let ttl = Some(Duration::from_secs(30));
+        let first = resolve_domain_cached(
+            &cache,
+            ttl,
+            "down.test",
+            80,
+            false,
+            deadline,
+            failing(calls.clone()),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            format!("{first:#}").contains("DNS lookup failed"),
+            "unexpected message: {first:#}"
+        );
+        let cached = resolve_domain_cached(
+            &cache,
+            ttl,
+            "down.test",
+            80,
+            false,
+            deadline,
+            failing(calls.clone()),
+        )
+        .await
+        .unwrap_err();
+        let message = format!("{cached:#}");
+        assert!(
+            message.contains("failed recently"),
+            "negative cache must not be reported as a private target: {message}"
+        );
+        assert!(!message.contains("private"), "{message}");
+
+        let private: SocketAddr = "127.0.0.1:80".parse().unwrap();
+        let private_lookup = |calls: Arc<AtomicU64>| {
+            move || {
+                let calls = calls.clone();
+                async move {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    Ok::<_, std::io::Error>(vec![private].into_iter())
+                }
+            }
+        };
+        let private_error = resolve_domain_cached(
+            &cache,
+            ttl,
+            "private.test",
+            80,
+            false,
+            deadline,
+            private_lookup(calls.clone()),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            format!("{private_error:#}").contains("private or unavailable"),
+            "{private_error:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn connect_failure_invalidates_cached_domain() {
+        // Reserve then drop a port so the connection is refused quickly.
+        let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let uuid = Uuid::new_v4();
+        let context = context(uuid);
+        let key = ("localhost".to_owned(), port);
+        context.dns.insert(
+            key.clone(),
+            DnsEntryValue::Resolved(Arc::new(vec![SocketAddr::from(([127, 0, 0, 1], port))])),
+            Duration::from_secs(30),
+            Instant::now(),
+        );
+        assert_eq!(context.dns.len(), 1);
+        let address = TargetAddress::Domain("localhost".to_owned());
+        let error = open_target_connection(&address, port, context.as_ref())
+            .await
+            .expect_err("refused connection must fail");
+        assert!(
+            format!("{error:#}").contains("connect"),
+            "unexpected error: {error:#}"
+        );
+        assert_eq!(
+            context.dns.len(),
+            0,
+            "a failed connection must invalidate the cached address immediately"
+        );
+    }
+
+    #[tokio::test]
+    async fn successful_cached_connection_keeps_the_entry() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = listener.accept().await;
+        });
+        let uuid = Uuid::new_v4();
+        let context = context(uuid);
+        let key = ("localhost".to_owned(), port);
+        context.dns.insert(
+            key.clone(),
+            DnsEntryValue::Resolved(Arc::new(vec![SocketAddr::from(([127, 0, 0, 1], port))])),
+            Duration::from_secs(30),
+            Instant::now(),
+        );
+        let address = TargetAddress::Domain("localhost".to_owned());
+        let stream = open_target_connection(&address, port, context.as_ref())
+            .await
+            .expect("cached address must connect");
+        drop(stream);
+        assert_eq!(context.dns.len(), 1, "successful connects keep the entry");
+    }
+
+    #[tokio::test]
+    async fn truncated_vless_header_fails_without_hanging() {
+        let uuid = Uuid::new_v4();
+        let context = context(uuid);
+        let (mut client, server) = tokio::io::duplex(64);
+        client.write_all(&[0u8; 10]).await.unwrap();
+        drop(client);
+        let result = timeout(
+            Duration::from_secs(2),
+            serve(server, None, "203.0.113.7".parse().unwrap(), context),
+        )
+        .await
+        .expect("truncated header must not hang");
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn vless_header_addons_are_rejected_in_one_read() {
+        let uuid = Uuid::new_v4();
+        let context = context(uuid);
+        let (mut client, server) = tokio::io::duplex(128);
+        let mut header = vec![0u8; 22];
+        header[1..17].copy_from_slice(uuid.as_bytes());
+        header[17] = 1; // addon length
+        header[18] = 1; // command TCP
+        header[19..21].copy_from_slice(&443u16.to_be_bytes());
+        header[21] = 1; // address type IPv4
+        client.write_all(&header).await.unwrap();
+        let result = timeout(
+            Duration::from_secs(2),
+            serve(server, None, "203.0.113.7".parse().unwrap(), context),
+        )
+        .await
+        .expect("must not hang")
+        .expect_err("addons must be rejected");
+        assert!(format!("{result}").contains("addons"));
     }
 }

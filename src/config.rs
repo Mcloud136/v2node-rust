@@ -111,6 +111,10 @@ pub struct RuntimeConfig {
     pub tls_alpn: Vec<String>,
     pub tls_session_resumption: bool,
     pub cert_reload_interval_secs: u64,
+    /// TCP keepalive idle time for accepted connections; 0 disables it.
+    pub tcp_keepalive_secs: u64,
+    /// In-process DNS cache TTL for VLESS target lookups; 0 disables the cache.
+    pub dns_cache_ttl_secs: u64,
 }
 
 impl Default for RuntimeConfig {
@@ -145,6 +149,8 @@ impl Default for RuntimeConfig {
             tls_alpn: vec!["http/1.1".to_owned()],
             tls_session_resumption: false,
             cert_reload_interval_secs: 60,
+            tcp_keepalive_secs: 60,
+            dns_cache_ttl_secs: 30,
         }
     }
 }
@@ -258,6 +264,66 @@ fn read_and_hash(path: &Path) -> Result<(Vec<u8>, [u8; 32])> {
     Ok((bytes, hash))
 }
 
+/// Cheap file identity used to skip the periodic read+hash when nothing
+/// changed. mtime/size is only a hint: the SHA-256 remains the final judge so
+/// coarse mtime granularity cannot silently miss an edit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileFingerprint {
+    modified: Option<std::time::SystemTime>,
+    len: u64,
+}
+
+fn fingerprint(metadata: &std::fs::Metadata) -> FileFingerprint {
+    FileFingerprint {
+        modified: metadata.modified().ok(),
+        len: metadata.len(),
+    }
+}
+
+async fn stat_fingerprint(path: &Path) -> Option<FileFingerprint> {
+    tokio::fs::metadata(path)
+        .await
+        .ok()
+        .map(|metadata| fingerprint(&metadata))
+}
+
+async fn read_and_hash_blocking(path: PathBuf) -> Result<(Vec<u8>, [u8; 32])> {
+    tokio::task::spawn_blocking(move || read_and_hash(&path))
+        .await
+        .context("join config read task")?
+}
+
+enum WatchedFile {
+    /// mtime+size identical: the file is not read and not hashed.
+    Unchanged,
+    /// The stat changed and the read+hash succeeded.
+    Changed {
+        fingerprint: Option<FileFingerprint>,
+        bytes: Vec<u8>,
+        hash: [u8; 32],
+    },
+    /// The stat changed but the read failed; the caller retries next round.
+    Unreadable,
+}
+
+async fn changed_snapshot(path: &Path, previous: &Option<FileFingerprint>) -> WatchedFile {
+    let fingerprint_now = stat_fingerprint(path).await;
+    if fingerprint_now == *previous {
+        return WatchedFile::Unchanged;
+    }
+    match read_and_hash_blocking(path.to_path_buf()).await {
+        Ok((bytes, hash)) => WatchedFile::Changed {
+            fingerprint: fingerprint_now,
+            bytes,
+            hash,
+        },
+        Err(error) => {
+            tracing::warn!(error = %error, "config file read failed");
+            WatchedFile::Unreadable
+        }
+    }
+}
+
 pub fn spawn_watcher(
     path: PathBuf,
     store: Arc<ArcSwap<AppConfig>>,
@@ -265,21 +331,29 @@ pub fn spawn_watcher(
     cancel: CancellationToken,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let mut last_hash = read_and_hash(&path).ok().map(|(_, hash)| hash);
+        let mut last_fingerprint = stat_fingerprint(&path).await;
+        let mut last_hash = read_and_hash_blocking(path.clone())
+            .await
+            .ok()
+            .map(|(_, hash)| hash);
         loop {
             let interval = store.load().runtime.config_watch_interval_secs.max(1);
             tokio::select! {
                 () = tokio::time::sleep(Duration::from_secs(interval)) => {}
                 () = cancel.cancelled() => break,
             }
-            let (bytes, hash) = match read_and_hash(&path) {
-                Ok(value) => value,
-                Err(error) => {
-                    tracing::warn!(error = %error, "config file read failed");
-                    continue;
-                }
-            };
+            let (fingerprint_now, bytes, hash) =
+                match changed_snapshot(&path, &last_fingerprint).await {
+                    WatchedFile::Unchanged | WatchedFile::Unreadable => continue,
+                    WatchedFile::Changed {
+                        fingerprint,
+                        bytes,
+                        hash,
+                    } => (fingerprint, bytes, hash),
+                };
+            last_fingerprint = fingerprint_now;
             if last_hash.as_ref() == Some(&hash) {
+                last_hash = Some(hash);
                 continue;
             }
             let parsed = serde_json::from_slice::<AppConfig>(&bytes)
@@ -342,5 +416,71 @@ mod tests {
         assert!(config.validate().is_ok());
         config.runtime.listen_backlog = 65536;
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn resilience_defaults_are_enabled_and_configurable() {
+        let mut config = minimal_config();
+        assert_eq!(config.runtime.tcp_keepalive_secs, 60);
+        assert_eq!(config.runtime.dns_cache_ttl_secs, 30);
+        // Both knobs can be disabled explicitly.
+        config.runtime.tcp_keepalive_secs = 0;
+        config.runtime.dns_cache_ttl_secs = 0;
+        assert!(config.validate().is_ok());
+    }
+
+    #[tokio::test]
+    async fn stat_fingerprint_detects_changes() {
+        let path = std::env::temp_dir().join(format!(
+            "v2node-config-fingerprint-{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::write(&path, b"{}").unwrap();
+        let first = stat_fingerprint(&path).await.expect("fingerprint");
+        // No change: same fingerprint so the watcher skips the read.
+        assert_eq!(first, stat_fingerprint(&path).await.expect("fingerprint"));
+        // Size change is always visible even when mtime granularity is coarse.
+        std::fs::write(&path, b"{\"Nodes\":[]}").unwrap();
+        let second = stat_fingerprint(&path).await.expect("fingerprint");
+        assert_ne!(first, second);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn watcher_snapshot_skips_unchanged_file() {
+        let path = std::env::temp_dir().join(format!(
+            "v2node-config-snapshot-{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::write(&path, b"{}").unwrap();
+        let previous = stat_fingerprint(&path).await;
+        assert!(matches!(
+            changed_snapshot(&path, &previous).await,
+            WatchedFile::Unchanged
+        ));
+        std::fs::write(&path, b"{} \n").unwrap();
+        assert!(matches!(
+            changed_snapshot(&path, &previous).await,
+            WatchedFile::Changed { .. }
+        ));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn watcher_snapshot_reports_unreadable_without_updating() {
+        let path = std::env::temp_dir().join(format!(
+            "v2node-config-missing-{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        // Previously present (Some fingerprint) but now missing: the stat
+        // differs and the read fails, so the watcher retries next round.
+        let previous = Some(FileFingerprint {
+            modified: None,
+            len: 5,
+        });
+        assert!(matches!(
+            changed_snapshot(&path, &previous).await,
+            WatchedFile::Unreadable
+        ));
     }
 }

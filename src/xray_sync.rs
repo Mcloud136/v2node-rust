@@ -191,7 +191,11 @@ impl UserSpec<'_> {
 /// Implementations must be idempotent: adding an existing object or removing
 /// a missing object must not fail. The real implementation talks to the
 /// loopback Xray API; tests use an in-memory fake.
-pub trait XrayApi {
+///
+/// The `*_fresh` methods skip the remove-before-add upsert and are only used
+/// when the sidecar is known to have restarted empty; they default to the
+/// upsert so existing implementations stay correct.
+pub trait XrayApi: Send + Sync {
     /// Upsert an outbound; implementations remove any object with the same tag
     /// first so replaying the user set after an Xray restart is safe.
     async fn add_outbound(
@@ -209,6 +213,30 @@ pub trait XrayApi {
     async fn remove_inbound_user(&self, email: &str) -> anyhow::Result<()>;
     async fn inbound_users_count(&self, inbound_tag: &str) -> anyhow::Result<u64>;
     async fn inbound_users(&self, inbound_tag: &str) -> anyhow::Result<Vec<String>>;
+
+    /// Add-only variants for the "sidecar restarted empty" rebuild fast path.
+    async fn add_outbound_fresh(
+        &self,
+        tag: &str,
+        uuid: Uuid,
+        bridge_port: u16,
+        encryption: &str,
+    ) -> anyhow::Result<()> {
+        self.add_outbound(tag, uuid, bridge_port, encryption).await
+    }
+
+    async fn add_routing_fresh(
+        &self,
+        tag: &str,
+        email: &str,
+        outbound_tag: &str,
+    ) -> anyhow::Result<()> {
+        self.add_routing(tag, email, outbound_tag).await
+    }
+
+    async fn add_inbound_user_fresh(&self, email: &str, uuid: Uuid) -> anyhow::Result<()> {
+        self.add_inbound_user(email, uuid).await
+    }
 }
 
 pub struct XraySync<A> {
@@ -232,6 +260,27 @@ impl<A: XrayApi> XraySync<A> {
         spec: &UserSpec<'_>,
         generation: u64,
     ) -> anyhow::Result<()> {
+        self.ensure_user_with(record, spec, generation, false).await
+    }
+
+    /// Add-only fast path for a sidecar that restarted with an empty user set:
+    /// skips the remove-before-add upsert (3 RPC per user instead of 6).
+    pub async fn ensure_user_add_only(
+        &self,
+        record: &mut SyncRecord,
+        spec: &UserSpec<'_>,
+        generation: u64,
+    ) -> anyhow::Result<()> {
+        self.ensure_user_with(record, spec, generation, true).await
+    }
+
+    async fn ensure_user_with(
+        &self,
+        record: &mut SyncRecord,
+        spec: &UserSpec<'_>,
+        generation: u64,
+        add_only: bool,
+    ) -> anyhow::Result<()> {
         match record.state {
             SyncState::Active => return Ok(()),
             SyncState::Absent | SyncState::Disabled | SyncState::Error => {
@@ -245,7 +294,7 @@ impl<A: XrayApi> XraySync<A> {
                 ));
             }
         }
-        let result = self.ensure_user_steps(record, spec).await;
+        let result = self.ensure_user_steps(record, spec, add_only).await;
         if let Err(error) = result {
             self.compensate(record).await;
             record.fail();
@@ -259,32 +308,60 @@ impl<A: XrayApi> XraySync<A> {
         &self,
         record: &mut SyncRecord,
         spec: &UserSpec<'_>,
+        add_only: bool,
     ) -> anyhow::Result<()> {
         if !record.outbound {
-            self.api
-                .add_outbound(
-                    &record.outbound_tag(),
-                    spec.uuid,
-                    spec.bridge_port,
-                    spec.encryption,
-                )
-                .await?;
+            if add_only {
+                self.api
+                    .add_outbound_fresh(
+                        &record.outbound_tag(),
+                        spec.uuid,
+                        spec.bridge_port,
+                        spec.encryption,
+                    )
+                    .await?;
+            } else {
+                self.api
+                    .add_outbound(
+                        &record.outbound_tag(),
+                        spec.uuid,
+                        spec.bridge_port,
+                        spec.encryption,
+                    )
+                    .await?;
+            }
             record.mark_object(SyncObject::Outbound, true)?;
         }
         if !record.routing {
-            self.api
-                .add_routing(
-                    &record.routing_tag(),
-                    &record.email(),
-                    &record.outbound_tag(),
-                )
-                .await?;
+            if add_only {
+                self.api
+                    .add_routing_fresh(
+                        &record.routing_tag(),
+                        &record.email(),
+                        &record.outbound_tag(),
+                    )
+                    .await?;
+            } else {
+                self.api
+                    .add_routing(
+                        &record.routing_tag(),
+                        &record.email(),
+                        &record.outbound_tag(),
+                    )
+                    .await?;
+            }
             record.mark_object(SyncObject::Routing, true)?;
         }
         if !record.inbound_user {
-            self.api
-                .add_inbound_user(&record.email(), spec.uuid)
-                .await?;
+            if add_only {
+                self.api
+                    .add_inbound_user_fresh(&record.email(), spec.uuid)
+                    .await?;
+            } else {
+                self.api
+                    .add_inbound_user(&record.email(), spec.uuid)
+                    .await?;
+            }
             record.mark_object(SyncObject::InboundUser, true)?;
         }
         Ok(())

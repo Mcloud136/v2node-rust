@@ -1,0 +1,11 @@
+# Round2 new-file hygiene scan
+# generated 2026-12-03T18:31:39Z
+
+NO_HARDCODED_UUID_TOKEN_PASSWORD
+
+## e2e_resilience DNS fixture line
+228:  echo "198.18.1.1 127.0.0.1 $DNS_NAME # $HOSTS_TAG" >> /etc/hosts
+
+## non-root SKIP branch
+223:  echo "RESILIENCE_E2E_SKIP: dns-race (requires root and a writable /etc/hosts)"
+251:echo "RESILIENCE_E2E_PASS dir=$DIR"

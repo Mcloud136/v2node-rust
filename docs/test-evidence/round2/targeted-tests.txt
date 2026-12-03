@@ -1,0 +1,94 @@
+# Round2 targeted tests (Windows local)
+# generated 2026-12-03T18:18:21Z
+
+## filter: merge_aggregates_duplicate_uids_instead_of_dropping_bytes
+test node::tests::merge_aggregates_duplicate_uids_instead_of_dropping_bytes ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 160 filtered out; finished in 0.00s
+
+## filter: merge_saturates_duplicate_uid_totals
+test node::tests::merge_saturates_duplicate_uid_totals ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 160 filtered out; finished in 0.00s
+
+## filter: merge_limits_by_unique_users_not_raw_entries
+test node::tests::merge_limits_by_unique_users_not_raw_entries ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 160 filtered out; finished in 0.00s
+
+## filter: merged_duplicate_uid_batches_send_the_summed_body
+test node::tests::merged_duplicate_uid_batches_send_the_summed_body ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 160 filtered out; finished in 0.00s
+
+## filter: report_traffic_aggregates_duplicate_uids_in_body
+test panel::tests::report_traffic_aggregates_duplicate_uids_in_body ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 160 filtered out; finished in 0.00s
+
+## filter: limits::tests
+test limits::tests::admits_up_to_max_and_releases ... ok
+test limits::tests::expand_takes_effect_immediately ... ok
+test limits::tests::shrink_is_immediate_and_converges_to_the_new_cap ... ok
+test limits::tests::zero_means_unlimited ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.00s
+
+## filter: delivery_deadline_bounds_hanging_panel_and_never_leaves_sending
+test node::tests::delivery_deadline_bounds_hanging_panel_and_never_leaves_sending ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 160 filtered out; finished in 0.30s
+
+## filter: finish_traffic_bounds_shutdown_and_persists_unknown
+test node::tests::finish_traffic_bounds_shutdown_and_persists_unknown ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 160 filtered out; finished in 0.40s
+
+## filter: aborted_report_batch_replays_with_same_batch_id
+test node::tests::aborted_report_batch_replays_with_same_batch_id ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 160 filtered out; finished in 0.01s
+
+## filter: requeued_sending_without_idempotency_is_not_replayed
+test node::tests::requeued_sending_without_idempotency_is_not_replayed ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 160 filtered out; finished in 0.00s
+
+## filter: dns_cache
+test vless::tests::dns_cache_invalidate_drops_entry ... ok
+test vless::tests::dns_cache_is_lru_bounded ... ok
+test vless::tests::dns_cache_rejects_and_caches_private_only_answers ... ok
+test vless::tests::dns_cache_negative_entries_short_circuit_failures ... ok
+test vless::tests::dns_cache_caches_positive_answers_and_expires ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 156 filtered out; finished in 0.08s
+
+## filter: reconcile_detects_same_count_different_set
+test xray_runtime::tests::reconcile_detects_same_count_different_set ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 160 filtered out; finished in 0.00s
+
+## filter: sync_5000_users_is_bounded_and_add_only_on_restart
+test xray_runtime::tests::sync_5000_users_is_bounded_and_add_only_on_restart ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 160 filtered out; finished in 0.17s
+
+## filter: generation_guard_discards_superseded_chunks
+test xray_runtime::tests::generation_guard_discards_superseded_chunks ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 160 filtered out; finished in 0.06s
+
+## filter: websocket_client_close
+test listener::tests::websocket_client_close_keeps_last_upload ... ok
+test listener::tests::websocket_client_close_converges_without_waiting_for_drain ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.00s
+
+## filter: hot_update_swaps_config_without_rebinding
+test bridge::tests::hot_update_swaps_config_without_rebinding ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 160 filtered out; finished in 0.00s
+
+## filter: spool_replace_is_atomic_when_the_new_snapshot_fails
+test node::tests::spool_replace_is_atomic_when_the_new_snapshot_fails ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 160 filtered out; finished in 0.00s
+
+## filter: spool_format_stays_version_compatible
+test node::tests::spool_format_stays_version_compatible ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 160 filtered out; finished in 0.00s
+
+## filter: spool_keeps_not_sent_and_drops_stale_unknown
+test node::tests::spool_keeps_not_sent_and_drops_stale_unknown ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 160 filtered out; finished in 0.00s
+
+## filter: resilience_defaults_are_enabled_and_configurable
+test config::tests::resilience_defaults_are_enabled_and_configurable ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 160 filtered out; finished in 0.00s
+
+## filter: session_resumption_is_disabled_by_default
+test tls::tests::session_resumption_is_disabled_by_default ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 160 filtered out; finished in 0.00s

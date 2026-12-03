@@ -71,7 +71,7 @@ v2node-rust-linux-amd64.tar.gz
 v2node-rust-linux-arm64.tar.gz
 ```
 
-压缩包内至少包含 `v2node-rust`，可附带 `gen_x25519`、`vless_probe`、`xhttp_gateway`、`config.example.json`。本地打包示例：
+压缩包内至少包含 `v2node-rust`，可附带 `gen_x25519`、`vless_probe`、`xhttp_gateway`、`config.example.json`。版本号策略：功能/优化发布使用正式语义版本号（如 `0.2.4`）；`-rc` 仅用于漏洞/缺陷修复候选。本地打包示例：
 
 ```bash
 mkdir -p dist
@@ -120,7 +120,7 @@ v2node-rust uninstall
 
 | 字段 | 默认值 | 说明 |
 |---|---|---|
-| `Runtime.MaxConnections` | 4096 | 进程级连接上限，所有 listener 共享 |
+| `Runtime.MaxConnections` | 4096 | 进程级连接上限，所有 listener 共享。热更新立即限制新接入；已有连接不强制断开，释放后容量收敛到新上限；`0` 为不限制 |
 | `Runtime.ListenBacklog` | 4096 | `listen(2)` 的 accept 队列长度，范围 128–65535，应不大于内核 `somaxconn` |
 | `Runtime.AllowPrivateTargets` | false | 是否允许转发到私网/回环目标，默认拦截 |
 | `Runtime.VlessHandshakeTimeoutSecs` | 10 | VLESS 握手超时 |
@@ -128,11 +128,15 @@ v2node-rust uninstall
 | `Runtime.PushIdempotency` | false | 流量推送批次幂等；需面板支持 `X-V2Node-Batch-Id` 去重 |
 | `Runtime.TrafficSpoolPath` | 空 | 流量上报 spool 路径；设置后未送达批次会落盘并在重启后重放，建议 `/var/lib/v2node-rust/traffic.spool` |
 | `Runtime.RelayBufferSize` | 32768 | 数据面 relay 与 WS 桥接缓冲。注意：VLESS Encryption 记录层 pump 使用独立的 16384 字节缓冲，不受此字段影响 |
-| `Runtime.DrainTimeoutSecs` | 10 | 停机排空上限；同时作为 UDP 下行单次写入与成功响应写入的超时，避免客户端停读时长期占用会话 |
+| `Runtime.DrainTimeoutSecs` | 10 | 停机排空上限：SIGTERM 后最长等待该值（另加约 2 秒收尾余量，需系统 `TimeoutStopSec` 大于该值）；同时作为 UDP 下行单次写入与成功响应写入的超时。停机强制取消会话后会把仍在内存的 per-user counters 冲洗进上报/spool（`kill -9` 仍可能丢最后一窗） |
+| `Runtime.TcpKeepaliveSecs` | 60 | 接受连接的 TCP keepalive 空闲时间（间隔 15s、4 次探测）；`0` 关闭。用于在约 2 分钟内释放死链占用的连接 permit |
+| `Runtime.DnsCacheTtlSecs` | 30 | VLESS 目标的进程内 DNS 正缓存 TTL（负缓存 5s、LRU 4096）；`0` 关闭。连接失败会立即失效对应域名 |
 | `Runtime.TlsSessionResumption` | false | TLS 会话恢复（签发票据，重连免完整握手）。仅在节点自己终止 TLS 时有效；`cert_mode=none`（由 Cloudflare 终止 TLS）时无作用。密钥每节点独立、12 小时自动轮换 |
 | `Acme.DirectoryUrl` | LE staging | 生产必须显式改为 `https://acme-v02.api.letsencrypt.org/directory` |
 | `Acme.Http01Bind` | `0.0.0.0:80` | HTTP-01 挑战端口，需公网可达 |
 | `Acme.DnsEnv` | 空 | Cloudflare 凭据，形如 `{"CLOUDFLARE_DNS_API_TOKEN":"..."}`；面板下发的 `tls_settings.dns_env` 使用 `KEY=VALUE,KEY=VALUE`，会覆盖同名全局值 |
+
+每连接稳态缓冲估算（默认值）：两个 relay 方向各 32 KiB、WS 内部读写缓冲显式 16 KiB（读缓冲与每帧读块）另加 32 KiB duplex 转发缓冲，约 **128–160 KiB/连接**（不含内核 socket 缓冲与 TLS 记录缓冲；加密泵另有固定 16 KiB 级缓冲）。按 `MaxConnections=4096` 估算，最坏约 **0.5–0.7 GiB** 用户态缓冲，小内存节点应下调 `MaxConnections`（如 1 GiB 内存建议不超过 1024）。启动日志 `connection buffer capacity estimate` 会输出当前估算。
 
 能力令牌由面板写入 `network_settings.capability`，支持 `off` / `optional` / `required`，默认 `off`。`required` 在 WebSocket 101 前校验每节点 HMAC 令牌，失败统一返回 404；`optional` 保持旧客户端兼容并校验已提供的令牌。协议、轮换、观测与灰度步骤见 [能力令牌 ADR](docs/adr/ADR-capability-token.md) 和 [灰度 Runbook](docs/runbooks/capability-rollout.md)；客户端秘密存储边界见 [秘密存储 ADR](docs/adr/ADR-capability-secret-storage.md)，节点控制面每节点 token 见 [节点 API 鉴权 ADR](docs/adr/ADR-node-api-auth.md)。
 
@@ -189,6 +193,7 @@ bash tests/e2e_report.sh
 bash tests/e2e_encryption.sh
 bash tests/e2e_acme.sh
 bash tests/interop_xray.sh
+bash tests/e2e_resilience.sh   # 429 退避 / SIGTERM 排水 / WS 半关闭 / DNS 竞速（root 可选）
 ```
 
 真实 Let's Encrypt + Cloudflare 验证（不使用 Pebble / mock，需测试专用域名与 API Token）：

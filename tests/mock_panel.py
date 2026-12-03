@@ -78,6 +78,13 @@ class Handler(BaseHTTPRequestHandler):
             return
         with open(self.report_log, "ab") as handle:
             handle.write(path.encode() + b" " + body + b"\n")
+        if path.endswith("/push") and self._failing("fail_push_429"):
+            # 429 is classified as "definitely not sent": retrying is safe.
+            self.send_response(429)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            self._log_request(429, path)
+            return
         if path.endswith("/push") and self._failing("fail_push"):
             self.send_response(500)
             self.send_header("Content-Length", "0")

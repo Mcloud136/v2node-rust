@@ -1,0 +1,21 @@
+# Final2 build identity/defaults
+HEAD=c5925a4
+TAG_AT_HEAD=0
+30:version = "0.2.3-rc1"
+137:            ws_heartbeat_secs: 0,
+138:            connection_idle_timeout_secs: 0,
+139:            max_connections: 4096,
+144:            udp_idle_timeout_secs: 60,
+145:            relay_buffer_size: 32768,
+150:            tls_session_resumption: false,
+152:            tcp_keepalive_secs: 60,
+153:            dns_cache_ttl_secs: 30,
+274:const DNS_CACHE_CAPACITY: usize = 4096;
+276:const DNS_NEGATIVE_TTL: Duration = Duration::from_secs(5);
+8:pub const TCP_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+9:pub const TCP_KEEPALIVE_RETRIES: u32 = 4;
+20:        .with_interval(TCP_KEEPALIVE_INTERVAL)
+21:        .with_retries(TCP_KEEPALIVE_RETRIES);
+657:const MAX_BATCH_USERS: usize = 500;
+658:const UNKNOWN_REPLAY_SECS: u64 = 240;
+659:const SPOOL_VERSION: u32 = 1;

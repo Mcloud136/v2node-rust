@@ -1,0 +1,53 @@
+# Semaphore hot-shrink behavior observation
+# generated 2026-12-03T17:51:00Z
+
+$ cargo test --workspace connection_limit_shrink_never_cuts_live_sessions -- --nocapture
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 17 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test node::tests::connection_limit_shrink_never_cuts_live_sessions ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 141 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+## implementation
+fn adjust_connection_limit(limit: &Semaphore, old: usize, new: usize) {
+    let new = new.min(Semaphore::MAX_PERMITS);
+    if new > old {
+        limit.add_permits(new - old);
+    } else if old > new {
+        let excess = old - new;
+        let reclaim = excess.min(limit.available_permits());
+        if reclaim > 0 {
+            let reclaimed = limit.forget_permits(reclaim);
+            debug!(
+                reclaimed,
+                old_limit = old,
+                new_limit = new,
+                "connection limit decreased; reclaimed idle permits"
+            );
+        }
+    }
+}
+
+## test assertions
+        drop(first);
+        drop(second);
+        // Live sessions were never cut; capacity converges to the new limit.
+        assert_eq!(semaphore.available_permits(), 3);
+    }
+
+    #[tokio::test]
+    async fn connection_limit_shrink_never_cuts_live_sessions() {
+        let semaphore = Arc::new(Semaphore::new(4));
+        let held: Vec<_> = (0..4)
+            .map(|_| semaphore.clone().try_acquire_owned().unwrap())
+            .collect();
+        adjust_connection_limit(&semaphore, 4, 2);
+        assert_eq!(semaphore.available_permits(), 0);
+        assert!(semaphore.clone().try_acquire_owned().is_err());
+        drop(held);
+        // Only idle permits can be reclaimed; sessions that already ended free
+        // their permits again (documented single-semaphore limitation).
+        assert_eq!(semaphore.available_permits(), 4);
