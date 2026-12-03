@@ -71,13 +71,14 @@ v2node-rust-linux-amd64.tar.gz
 v2node-rust-linux-arm64.tar.gz
 ```
 
-压缩包内至少包含 `v2node-rust`，可附带 `gen_x25519`、`vless_probe`、`config.example.json`。本地打包示例：
+压缩包内至少包含 `v2node-rust`，可附带 `gen_x25519`、`vless_probe`、`xhttp_gateway`、`config.example.json`。本地打包示例：
 
 ```bash
 mkdir -p dist
+cp config.example.json target/x86_64-unknown-linux-musl/release/
 tar -czf dist/v2node-rust-linux-amd64.tar.gz \
   -C target/x86_64-unknown-linux-musl/release \
-  v2node-rust gen_x25519 vless_probe
+  v2node-rust gen_x25519 vless_probe xhttp_gateway config.example.json
 ```
 
 ```bash

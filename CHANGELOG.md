@@ -1,5 +1,54 @@
 # 更新日志
 
+## v0.2.3 - 2026-12-03
+
+可安装发布版本。汇总 v0.2.2 之后的 XHTTP 入口、Xray 控制面和数据面性能优化；v0.2.1 / v0.2.2 仅为内部 tag，没有独立版本号或 Release 制品。
+
+### 新增
+
+- XHTTP stream-up 入口：Xray 仅负责传输，Rust Bridge 继续负责 VLESS 鉴权、用户同步、限速和流量记账。
+- `xhttp_gateway`：loopback TLS/H2 网关，清洗转发头并从 `CF-Connecting-IP` 生成可信 `X-Forwarded-For`；Xray 使用 PROXY v2 把真实客户端地址传给 Rust。
+- `script/install.sh --with-gateway` 与 `xhttp-gateway.service`，发布包同时提供 `xhttp_gateway`。
+- WS Upgrade 能力令牌保留，默认 `off`；现有客户端和现有配置不受影响。
+
+### 性能
+
+- VLESS Encryption 泵改为原地 AEAD 解密、复用输出缓冲，并按流缓冲容量限制合并写；加密握手 padding 改为单次分配。
+- TCP 转发去掉重复流量计数器查询；默认关闭空闲超时时不再为每块数据加锁。
+- UDP 下行把长度与载荷合并为一次写；DNS 解析改为单次分配。
+- XHTTP 网关 header 改为移动保留，避免逐项克隆；WebSocket/TLS/panel 路径去掉重复分配。
+- Xray 用户同步缓存已解析的 wanted 映射，用户列表未变化的轮询不再克隆全量用户或重复解析 UUID。
+- 在线表、链路表和流量计数器回收空状态，避免历史用户长期占用内存和每轮扫描。
+- 同机 L3 加密数据面基准（1 MiB，HEAD 对比）：单会话约 `791 → 1316 MiB/s`，32 会话约 `1474 → 1978 MiB/s`；L2 单会话基本持平。
+
+### 兼容性
+
+- 面板 API、VLESS 数据面和现有 WS 加密配置保持兼容；XHTTP 为新增入口，未启用时行为不变。
+- 现有 `0.2.0` 配置可直接升级；`xhttp_gateway` 仅在显式使用 `--with-gateway` 和对应服务时启用。
+- 发布二进制报告 `v2node-rust 0.2.3`。
+
+### 升级
+
+```bash
+sudo bash script/install.sh 0.2.3
+# 或
+sudo v2node-rust update 0.2.3
+```
+
+### 验证
+
+- `cargo fmt --all -- --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --all` 通过（148 个测试通过，1 个 ignored）。
+- `tests/e2e.sh`、`tests/e2e_encryption.sh` 通过。
+- 官方 Xray 26.11.9 互通通过：native / xorpub / random，Rust↔Xray 双向 TCP/UDP。
+- 制品：ELF 64-bit static-pie，x86_64 musl，已 strip。
+
+### 资产
+
+- `v2node-rust-linux-amd64.tar.gz`：static-pie musl x86_64，包含 `v2node-rust`、`gen_x25519`、`vless_probe`、`xhttp_gateway`、`config.example.json`。
+- 压缩包 SHA256：`4a5b38304271f2792183cda93939f9da810b3ea2aeefdeb483c2f0499b5905bc`
+- `v2node-rust` SHA256：`6596c111cbe0063bb82605b3a12c661f5668888dcf1029972665e569d67e322b`
+- `xhttp_gateway` SHA256：`871da025c5bc368538e5ba80b443ded690247ba8d5dc85cd242c1c9db82fcf5b`
+
 ## v0.2.0 - 2026-11-11
 
 功能版本。新增可配置 listen backlog、配置原位热更新、流量上报可靠性改造，并把质量门禁固化到 CI。
