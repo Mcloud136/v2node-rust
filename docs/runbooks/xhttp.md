@@ -88,7 +88,7 @@ sudo bash script/render-xray-config.sh \
 - 面板按客户端能力下发 XHTTP：`mihomo/<version>` ≥ 1.19.23、`clash-verge/v<version>` ≥ 2.5.10（内置 Mihomo 1.19.33）或显式 `X-Mclash-Transport: xhttp`；旧版/未知客户端继续拿 WS，避免收到无法解析的节点。
 - 私有 MClash 通道当前只收 `mode=packet-up` 的 XHTTP；stream-up 节点不下发。
 - `bridge.port` 必须非零且只监听回环。
-- Node10（hk2）glibc 较旧，必须使用 `x86_64-unknown-linux-musl` 静态 release；gnu 构建会报 `GLIBC_2.32/2.33/2.34 not found`。
+- Node-10（node-2）glibc 较旧，必须使用 `x86_64-unknown-linux-musl` 静态 release；gnu 构建会报 `GLIBC_2.32/2.33/2.34 not found`。
 - XHTTP 节点不启用能力令牌；能力令牌继续只用于 WS。
 - 加密/非加密用户必须落在不同 XHTTP inbound/path；`decryption: none` 不是兼容开关。
 - 同一 Xray inbound 内不要配置 Rust 不管理的静态用户；重启/对账以面板用户集为准。
@@ -123,20 +123,20 @@ sudo bash script/render-xray-config.sh \
 
 ## Cloudflare 配置要点
 
-- 生产四台均为配置文件启动，ingress 为 `http://127.0.0.1:10001`（Node 30 为 `10004`），未设置 `http2Origin`，即 H1 明文回源；`protocol: auto` 只影响隧道传输。
+- 生产四台均为配置文件启动，ingress 为 `http://127.0.0.1:10001`（Node-30 为 `10004`），未设置 `http2Origin`，即 H1 明文回源；`protocol: auto` 只影响隧道传输。
 - **stream-up 必须使用 TLS/H2 回源**。现有 ingress 仅匹配 `^/cdn-api$`；新增 XHTTP 时使用独立 path + HTTPS 回源，例如：
 
 ```yaml
 ingress:
-  - hostname: hk2.wxmuma.cc.cd
+  - hostname: node2.example.com
     path: ^/cdn-api$
     service: http://127.0.0.1:10001
-  - hostname: hk2.wxmuma.cc.cd
+  - hostname: node2.example.com
     path: ^/xhttp
     service: https://127.0.0.1:10003
     originRequest:
       http2Origin: true
-      originServerName: hk2.wxmuma.cc.cd
+      originServerName: node2.example.com
   - service: http_status:404
 ```
 
@@ -168,12 +168,12 @@ ExecStart=/usr/local/v2node/xhttp_gateway \
 
 ### 真实边缘 E2E（临时 Tunnel）
 
-`tests/cloudflare_fallback_e2e.sh` 在 Node10 测试栈上创建临时 Tunnel/CNAME、启动网关 + Xray H2C + Rust fallback，并用 Xray 客户端经 Cloudflare 发 stream-up 请求；退出时删除 Tunnel 与 DNS。
+`tests/cloudflare_fallback_e2e.sh` 在 Node-10 测试栈上创建临时 Tunnel/CNAME、启动网关 + Xray H2C + Rust fallback，并用 Xray 客户端经 Cloudflare 发 stream-up 请求；退出时删除 Tunnel 与 DNS。
 
 ```bash
-# Node10 测试栈：/tmp/xhttp-fb-test（musl release + Xray + gateway + mock）
+# Node-10 测试栈：/tmp/xhttp-fb-test（musl release + Xray + gateway + mock）
 cd /tmp/xhttp-fb-test
-CF_HOST=xhttp-rule-test.wxmuma.cc.cd \
+CF_HOST=xhttp-rule-test.example.com \
 CF_MARKER=unused \
 USE_GATEWAY=1 \
 SPOOF_XFF=198.51.100.9 EXPECT=real \
@@ -197,11 +197,11 @@ bash cloudflare_fallback_e2e.sh
 - 网关只接受公网客户端 IP；WARP/CGNAT/私网/链路本地客户端会被 502 拒绝，如确有需要须单独评估。
 - UDP/XUDP、H3、XMUX 高级调优不进入首版；相关用户继续 WS。
 - Cloudflare 必须使用命名 Tunnel；Quick Tunnel 会缓冲流式响应，不能用于验收。
-- **主路线为 stream-up + H2 回源**。HK/CF 全链路 Mihomo 实测可用（加密、Rust 鉴权/记账），10MB 下载略低于 packet-up，5MB 上传与并发明显更优。生产四台目前仍是 H1 回源；切换必须按 path/节点独立进行。
+- **主路线为 stream-up + H2 回源**。CF 全链路 Mihomo 实测可用（加密、Rust 鉴权/记账），10MB 下载略低于 packet-up，5MB 上传与并发明显更优。生产四台目前仍是 H1 回源；切换必须按 path/节点独立进行。
 - **stream-up 的关键变量是回源协议，不是隧道 transport**：同一 QUIC 隧道下，把 XHTTP 回源改为 HTTPS/H2（Xray TLS ALPN h2 + `originRequest.http2Origin: true`）后，stream-up 实测 HTTP 200（约 2.1s），packet-up 也通过（约 1.8s）；H1 明文回源下 stream-up 30s 无数据超时。
   - 不要全局切换：WS 入口保持现有 H1；先按 path/节点独立灰度，并重测 Mihomo/MClash/Shadowrocket、Access/WAF/Cache Bypass、长连接。
 - `protocol: auto/quic/http2` 只是 cloudflared↔Cloudflare 隧道传输，不改变回源 HTTP 版本；H1 回源下切换 transport 不能解决 stream-up 的请求体流式问题。
-- HK/CF 全链路 packet-up vs stream-up 基准（Mihomo、H2 回源、Rust Bridge 记账）见 `docs/benchmark-results/2026-12-01-xhttp-cf-mode-comparison.md`。
+- CF 全链路 packet-up vs stream-up 基准（Mihomo、H2 回源、Rust Bridge 记账）见 `docs/benchmark-results/2026-12-01-xhttp-cf-mode-comparison.md`。
 - MClash 仅实现 packet-up/TLS/h2；面板只向私有 MClash 通道下发 `mode=packet-up` 的 XHTTP 节点，不下发 stream-up。MClash 未发布、非本轮门禁，继续走 WS。
 - 真实 CF stream-up 空闲 300s 在约 126s 被上游取消（本地 Rust/Xray connIdle 已设 1900s）；用户已接受自动重连。stream-up 定位浏览/短连接；SSH/长连 WebSocket 等不能自动恢复的会话继续 WS。用户文档必须明示该边界。
 - 大请求体：95MiB（约 100MB）双向通过；100MiB（104,857,600B）下载被截断，按接近 100MB 限制设计。
@@ -238,7 +238,7 @@ LEVELS="100 1000 5000" bash tests/xhttp_fallback_scale.sh
 
 客户端验证至少覆盖：Clash Verge/Mihomo 的 stream-up（含 encryption）成功、错误 encryption 失败、TCP 上下行、撤销后新连接失败、已建立连接被关闭、WS 节点仍可用。MClash 暂不作为门禁；其只实现 packet-up。
 
-Clash Verge GUI 导入已实测（2026-12-01）：在 GUI 中导入本地测试订阅里的标准 XHTTP stream-up 节点后可直接选中并上网，客户端不需要配置网关、XFF 或 marker；经真实 CF 临时 Tunnel + hk2 fallback 链路验证通过，测试后临时 CF/节点资源已清理。
+Clash Verge GUI 导入已实测（2026-12-01）：在 GUI 中导入本地测试订阅里的标准 XHTTP stream-up 节点后可直接选中并上网，客户端不需要配置网关、XFF 或 marker；经真实 CF 临时 Tunnel + node-2 fallback 链路验证通过，测试后临时 CF/节点资源已清理。
 
 网关对客户端透明：Clash Verge/Mihomo 只需导入含 XHTTP stream-up 节点的订阅，不需要配置网关、XFF 或 marker；普通客户端不带这些头也能通过（网关读取 CF-Connecting-IP）。旧版/未知客户端继续拿 WS。
 
@@ -263,15 +263,15 @@ fallback 模式的客户端测试可由测试客户端注入 `X-Forwarded-For` �
 | 长连接空闲约 2 分钟后断开 | 真实 CF 边缘空闲取消；长空闲会话继续 WS，或等待受控心跳方案。不要误判为 Rust 鉴权失败 |
 | 加密用户被拒 | 检查 inbound `decryption` 与客户端 `encryption` 是否同一入口、同一参数；不得改 `none` 绕过 |
 
-## 2026-12-01 hk2 / HK-* 生产灰度（临时）
+## 2026-12-01 node-2 / Node-* 生产灰度（临时）
 
-- 范围：面板 `Node10/HK-1` 及其子节点 `HK-2..HK-10` 切到 XHTTP stream-up；`香港-1..香港-10`（hk1）继续 WS。
-- hk2：新 `v2node-rust` 以 bridge/fallback 运行；`xray-xhttp` H2C 10002、`xhttp-gateway` 10003；cloudflared ingress 增加 `^/xhttp` -> `https://127.0.0.1:10003`（`http2Origin: true`、`originServerName: hk2.wxmuma.cc.cd`、`caPool: /etc/xray/origin-ca.crt`）。原 WS `^/cdn-api$` ingress 保留，但 hk2 当前无 WS listener；旧缓存中的 HK-2..10 WS 条目需刷新订阅。
+- 范围：面板主节点及其子节点切到 XHTTP stream-up；另一组节点继续 WS。
+- node-2：新 `v2node-rust` 以 bridge/fallback 运行；`xray-xhttp` H2C 10002、`xhttp-gateway` 10003；cloudflared ingress 增加 `^/xhttp` -> `https://127.0.0.1:10003`（`http2Origin: true`、`originServerName: node2.example.com`、`caPool: /etc/xray/origin-ca.crt`）。原 WS `^/cdn-api$` ingress 保留，但 node-2 当前无 WS listener；旧缓存中的 Node-2..10 WS 条目需刷新订阅。
 - TLS：临时使用本机 CA + cloudflared `caPool`（不是 `noTLSVerify`）；生产推广前必须换 Cloudflare Origin CA 或公共 CA。
-- 面板 Node10/子节点：`network=xhttp`、`path=/xhttp`、`mode=stream-up`、`bridge.port=22010`、`bridge.fallback=true`；从该节点移除 `capability`（XHTTP 不支持能力令牌）。
+- 面板 Node-10/子节点：`network=xhttp`、`path=/xhttp`、`mode=stream-up`、`bridge.port=22010`、`bridge.fallback=true`；从该节点移除 `capability`（XHTTP 不支持能力令牌）。
 - 生产面板只临时部署了 UA 门禁补丁（`ClientController`）；headers 白名单补丁尚未部署，生产 Clash 渲染当前不输出 `network_settings.headers`。
-- 实测：Clash Verge 2.5.10 GUI 选择 HK-1，经真实 CF 出口为 hk2/HKG，测试用户记账增长；2.4.3 UA 不下发 XHTTP。
-- 回滚备份：hk2 `/root/v2node-rust.bak-xhttp-20261201-1720`、`/root/cloudflared.config.yml.bak-xhttp-20261201-1720`、`/root/v2node-config.bak-xhttp-20261201-1720`；面板 `/root/node10-xhttp-bak-20261201-1720.json`、`/root/node11-19-xhttp-bak-20261201-1720.json`、`/root/ClientController.php.bak-xhttp-20261201-1730`。回滚需恢复面板节点行、cloudflared 配置和旧二进制，停止 `xray-xhttp`/`xhttp-gateway` 后重启 v2node-rust。
+- 实测：Clash Verge 2.5.10 GUI 选择 Node-1，经真实 CF 出口为 node-2/REGION，测试用户记账增长；2.4.3 UA 不下发 XHTTP。
+- 回滚备份：node-2 `/root/v2node-rust.bak-xhttp-20261201-1720`、`/root/cloudflared.config.yml.bak-xhttp-20261201-1720`、`/root/v2node-config.bak-xhttp-20261201-1720`；面板 `/root/node-10-xhttp-bak-20261201-1720.json`、`/root/node-11-19-xhttp-bak-20261201-1720.json`、`/root/ClientController.php.bak-xhttp-20261201-1730`。回滚需恢复面板节点行、cloudflared 配置和旧二进制，停止 `xray-xhttp`/`xhttp-gateway` 后重启 v2node-rust。
 
 ## 回滚
 

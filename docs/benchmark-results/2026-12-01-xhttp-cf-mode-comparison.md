@@ -1,17 +1,17 @@
-# XHTTP packet-up vs stream-up：HK/CF 全链路基准（2026-12-01）
+# XHTTP packet-up vs stream-up：CF 全链路基准（2026-12-01）
 
 ## 环境
 
 | 项 | 值 |
 |---|---|
-| 测试节点 | HK Node 10 / hk2（临时回环端口，不改生产配置） |
+| 测试节点 | Node-10 / node-2（临时回环端口，不改生产配置） |
 | 客户端 | Clash Verge 捆绑 Mihomo v1.19.33（Windows amd64） |
 | 客户端链路 | Mihomo → Cloudflare 命名 Tunnel → Xray 26.11.9 → Rust WS Bridge（生产二进制 `63946f9d…`）→ 目标 |
 | Tunnel | `protocol: auto`，实际 `protocol=quic`，边缘 location `hkg10` |
 | 回源 | HTTPS/H2：Xray TLS ALPN h2 + `originRequest.http2Origin: true`（测试自签证书，`noTLSVerify: true`） |
 | 加密 | 客户端 `mlkem768x25519plus.native.0rtt`；Xray→Rust 第二跳同样启用 |
 | 记账 | mock 面板；Rust 唯一计费点，观察到 `UniProxy/push` 增量 |
-| 样本 | 同一 Tunnel、同一 HK 节点，切换 Xray inbound/Mihomo xhttp mode |
+| 样本 | 同一 Tunnel、同一 测试节点，切换 Xray inbound/Mihomo xhttp mode |
 
 ## 结果
 
@@ -27,9 +27,9 @@
 
 ## 结论
 
-- **stream-up 在 HK + CF 命名 Tunnel + H2 回源 + Mihomo 的完整用户链路可用**：GET/POST、10MB 下载、5MB 上传、10 并发均成功，Rust Bridge 正常鉴权与记账。
+- **stream-up 在 CF 命名 Tunnel + H2 回源 + Mihomo 的完整用户链路可用**：GET/POST、10MB 下载、5MB 上传、10 并发均成功，Rust Bridge 正常鉴权与记账。
 - **H1 回源下 stream-up 不可用**（先前 30s 无数据超时）；H2 回源是决定变量，QUIC/HTTP2 隧道 transport 不是。
 - packet-up 与 stream-up 的下载吞吐接近；stream-up 在上传和并发长请求上明显更好，代价是 Xray/Rust/cloudflared 资源略高。
 - **2026-12-01 用户拍板：以 stream-up + H2 回源作为主路线**；packet-up 保留为实验/兼容模式。生产启用需独立的 H2 回源 path/节点、真实证书（不得 `noTLSVerify`），并重测 Access/WAF/Cache Bypass 与长稳。
-- 本基准未覆盖：30 分钟以上长连接、100MB 级大请求体、CF Access/WAF/Cache Bypass、多节点/多地域；结论仅代表本次 HK/CF/单客户端路径。
+- 本基准未覆盖：30 分钟以上长连接、100MB 级大请求体、CF Access/WAF/Cache Bypass、多节点/多地域；结论仅代表本次 CF/单客户端路径。
 - 测试结束后临时 DNS、Tunnel、源站、mock 面板与客户端配置已删除；生产 4 条 Tunnel 和节点服务未改动。

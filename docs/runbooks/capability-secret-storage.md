@@ -10,7 +10,7 @@
 
 ## 服务端边界
 
-- 2026-11-30 实测 Node 1/3/10/30 的 `v2node-rust.service` 均为 `LimitCORE=0`，禁止生成核心转储；部署或恢复 unit 后必须重新核对。
+- 2026-11-30 实测 Node-1/3/10/30 的 `v2node-rust.service` 均为 `LimitCORE=0`，禁止生成核心转储；部署或恢复 unit 后必须重新核对。
 - secret 仅驻留内存能力配置快照，不写入 spool、配置快照、日志或指标标签。
 
 ## 面板边界

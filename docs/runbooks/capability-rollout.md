@@ -15,7 +15,7 @@
    - 面板通用订阅不包含 secret。
 
 2. **面板准备**
-   - 为 Node 1 生成 current/previous 秘密。
+   - 为 Node-1 生成 current/previous 秘密。
    - 确认私有订阅通道返回 secret，通用订阅不返回。
    - 确认管理列表掩码。
 
@@ -29,16 +29,16 @@
    - 采集有效令牌请求比例。
 
 5. **optional 灰度**
-   - Node 1 切 `optional`。
+   - Node-1 切 `optional`。
    - 旧客户端无令牌正常；新客户端有效令牌正常；无效令牌拒绝。
 
 6. **required 灰度**
-   - Node 1 切 `required`。
+   - Node-1 切 `required`。
    - 验证无令牌、错令牌、过期、重放、跨 Host/path、改 WebSocket Key 均无 101。
    - 观察 24 小时。
 
 7. **逐台推广**
-   - Node 3 → Node 10 → Node 30。
+   - Node-3 → Node-10 → Node-30。
    - 每台重复备份、部署、负向测试、观察。
 
 ## 2026-11-30 实际状态
@@ -46,18 +46,18 @@
 - 面板热补丁与 `node_api_credentials` 迁移已完成；四节点控制面 token 已逐台安装，跨节点拒绝验证通过。
 - 面板已支持 MClash 私有订阅识别：`User-Agent: Mclash/...` 或 `X-Mclash-Client: MClash` 会收到 per-proxy capability、`alpn=[\"http/1.1\"]` 与 `require-alpn=true`；通用客户端仍不含 secret。私有 MClash 订阅固定按 ClashMeta 返回，不要求 URL 携带 `flag=meta`。MClash 应显式发送 `X-Mclash-Client: MClash`，避免自定义 UA 失去私有通道。
 - McloudClient `0.3.1` 仅作为参考实现完成双渠道发布与签名/哈希验证；用户已确认生产客户端目标迁移为 MClash，适配工作已转交 MClash 会话。
-- Node 1/3/10/30 均为 `optional`：无令牌与有效令牌均到达 WS Upgrade，错误令牌统一 404。
+- Node-1/3/10/30 均为 `optional`：无令牌与有效令牌均到达 WS Upgrade，错误令牌统一 404。
 - 参考 `client-core 0.3.1` 经 IPC 注入 secret 后已通过 WS Upgrade；测试使用无效 UUID，后续按预期得到 `vless_failed`，证明不是 capability 拒绝。MClash 需完成同等联调。
-- Node 1 隔离端口已运行完整 `required` E2E：有效令牌 + VLESS Encryption + UUID 成功，缺失/畸形/过期/错误 Host/path/Key/重放/early data 均无 101。
-- Node 1 生产 Cloudflare 入口已完成短时 `required` 全链路验收：临时测试 UUID + 有效令牌转发成功，无令牌与错误令牌均 404；验收后已恢复 `optional`，临时用户与回显服务已删除。
+- Node-1 隔离端口已运行完整 `required` E2E：有效令牌 + VLESS Encryption + UUID 成功，缺失/畸形/过期/错误 Host/path/Key/重放/early data 均无 101。
+- Node-1 生产 Cloudflare 入口已完成短时 `required` 全链路验收：临时测试 UUID + 有效令牌转发成功，无令牌与错误令牌均 404；验收后已恢复 `optional`，临时用户与回显服务已删除。
 - 当前生产访问日志仍只观察到旧 `McloudClient/0.2.0`，MClash 新版本尚未发布；因此**不得**持续切 `required`。
-- 2026-11-30 四台节点已部署能力观测制品 `f158758ca750ef1a58efe2dc2462d71c2bebcec3bb55ad1318fe52136d25601c`，并将 `Log.Level` 设为 `info`；每 60 秒输出 `token_present_total/token_valid_total/requests_total` 固定标签快照。当前四台快照均为 `Optional`、令牌覆盖 0、拒绝 0。备份目录：Node 1 `20261130-174243`、Node 3 `20261130-174715`、Node 10 `20261130-174937`、Node 30 `20261130-175139`（均位于 `/var/backups/v2node-rust/`）。
-- 2026-11-30 四台节点已部署 canonical owner 身份修复制品 `63946f9d3b290e2449f77bef8f169945382bfcd6d5727c98c64e5375bdcf9032`；面板节点配置返回 `network_settings.capability.node_id`，优选子节点使用父节点 identity。备份目录：Node 1 `20261130-185241`、Node 3 `20261130-185559`、Node 10 `20261130-190535`、Node 30 `20261130-191350`。
+- 2026-11-30 四台节点已部署能力观测制品 `f158758ca750ef1a58efe2dc2462d71c2bebcec3bb55ad1318fe52136d25601c`，并将 `Log.Level` 设为 `info`；每 60 秒输出 `token_present_total/token_valid_total/requests_total` 固定标签快照。当前四台快照均为 `Optional`、令牌覆盖 0、拒绝 0。备份目录：Node-1 `20261130-174243`、Node-3 `20261130-174715`、Node-10 `20261130-174937`、Node-30 `20261130-175139`（均位于 `/var/backups/v2node-rust/`）。
+- 2026-11-30 四台节点已部署 canonical owner 身份修复制品 `63946f9d3b290e2449f77bef8f169945382bfcd6d5727c98c64e5375bdcf9032`；面板节点配置返回 `network_settings.capability.node_id`，优选子节点使用父节点 identity。备份目录：Node-1 `20261130-185241`、Node-3 `20261130-185559`、Node-10 `20261130-190535`、Node-30 `20261130-191350`。
 - 面板已禁止 v2node 原始模型进入共享文件缓存，并热补丁 `SERVER_API_ALLOW_LEGACY_TOKEN_V2NODE=false` 语义；生产实测 legacy token 对 v2node 被拒绝，四台节点的独立 credential 仍返回 200。其他协议的全局 legacy 兼容未改动。
 
 ### required 切换门禁
 
-在 Node 1 切 `required` 前必须同时满足：
+在 Node-1 切 `required` 前必须同时满足：
 
 1. 连续 24 小时访问日志中目标 MClash 新版本占活跃客户端比例 ≥95%，且无旧版残留；同时 `optional` 周期快照中的 `token_valid_total / requests_total` ≥95%，作为实际握手覆盖率的独立门禁；
 2. optional 阶段无 capability 拒绝率异常、无合法连接失败率上升；
@@ -70,7 +70,7 @@
 
 ### required 切换步骤
 
-对 Node 1 → Node 3 → Node 10 → Node 30 逐台执行，不得批量切换：
+对 Node-1 → Node-3 → Node-10 → Node-30 逐台执行，不得批量切换：
 
 1. 记录切换前时间、运行二进制 SHA-256、`optional` 周期快照、当前 capability version 与备份路径。
 2. 使用管理员已认证会话调用 `POST /api/v1/<adminPrefix>/server/v2node/capability`，请求体为 `{"server_id": <node_id>, "action": "update", "mode": "required"}`；不得使用节点 API token 或 legacy token 代替管理员认证。

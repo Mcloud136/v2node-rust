@@ -40,12 +40,12 @@
 
 ## 已实现证据
 
-- GUI：`D:\wxmuma\MClash\gui\lib\common\capability.dart` 的 `CapabilitySecretStore`；平台实现 `D:\wxmuma\MClash\gui\plugins\rust_api\rust\src\api\capability.rs` 使用 `keyring::Entry`（Windows Credential Manager）。
-- 内核：`D:\wxmuma\MClash\crates\client-core\src\capability.rs` 对 secret/kid 做 `zeroize`；`crates\client-core\src\flclash\methods.rs` 分派 `capability.injectSecrets`。
-- 管道 ACL：`D:\wxmuma\MClash\crates\client-core\src\ipc_transport\acl.rs` 精确 SDDL；单测断言字符串不含 `BA`；2026-11-30 提权与非提权真实管道连接均成功。
+- GUI：`D:\workspace\MClash\gui\lib\common\capability.dart` 的 `CapabilitySecretStore`；平台实现 `D:\workspace\MClash\gui\plugins\rust_api\rust\src\api\capability.rs` 使用 `keyring::Entry`（Windows Credential Manager）。
+- 内核：`D:\workspace\MClash\crates\client-core\src\capability.rs` 对 secret/kid 做 `zeroize`；`crates\client-core\src\flclash\methods.rs` 分派 `capability.injectSecrets`。
+- 管道 ACL：`D:\workspace\MClash\crates\client-core\src\ipc_transport\acl.rs` 精确 SDDL；单测断言字符串不含 `BA`；2026-11-30 提权与非提权真实管道连接均成功。
 - 启动顺序：`gui\lib\providers\actions\setup.dart` 串行执行；`gui\test\providers\setup_action_test.dart` 覆盖 changed/unchanged 两条路径。
-- 面板：`D:\wxmuma\v2board\app\Services\ServerService.php` 仅在 `includeCapabilitySecrets` 为真时返回 secret；通用协议路径不读取。
-- 服务端：Node 1/3/10/30 的 `v2node-rust.service` 实测 `LimitCORE=0`。
+- 面板：`D:\workspace\v2board\app\Services\ServerService.php` 仅在 `includeCapabilitySecrets` 为真时返回 secret；通用协议路径不读取。
+- 服务端：Node-1/3/10/30 的 `v2node-rust.service` 实测 `LimitCORE=0`。
 - 质量门禁：285 项 client-core、43 项 client-panel 测试、`cargo fmt`、`cargo clippy --workspace --all-targets -- -D warnings`、`flutter analyze` 全绿；安装包/内核的夹具与秘密扫描为 0。
 
 ## 后果与残余风险

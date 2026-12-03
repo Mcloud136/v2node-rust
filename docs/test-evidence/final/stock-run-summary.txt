@@ -1,4 +1,4 @@
-# Final stock e2e_resilience run (sops, root)
+# Final stock e2e_resilience run (build-host, root)
 - script_sha256=1e41aeb7f25a324f77eddc748b25c16f7c0e06cd1a3a1c8a2e5a123b1f1a4709
 - source_archive_sha256=06471f6658a9359985f99406e9911c6476fe93379ccc7e697e730a8831d41de1
 - binary=v2node-rust 0.2.3-rc1

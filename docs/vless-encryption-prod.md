@@ -41,7 +41,7 @@ Xray 官方定义：
 | `private_key` | 面板生成的服务端 X25519 私钥（base64url） |
 | `password` | 面板生成的客户端公钥（base64url） |
 
-v2node 的 `buildVLess` 构造方式（[core/inbound.go:198](file:///D:/wxmuma/v2node/core/inbound.go#L198)）：
+v2node 的 `buildVLess` 构造方式（参考外部 v2node 仓库 `core/inbound.go:198`）：
 
 ```
 parts = [ "mlkem768x25519plus", mode, ticket ]
@@ -66,9 +66,9 @@ Rust 服务端必须按同样顺序拼接，不能把 `rtt` 当成服务端字�
 6. 保存后，节点配置接口 `/api/v2/server/config` 会下发 `encryption` 和 `encryption_settings`；Rust 节点按第 3 节格式解析。
 
 面板代码依据：
-- 面板生成 `private_key` / `password` / `mode` / `rtt` / `ticket`：[V2nodeController.php:129](file:///D:/wxmuma/v2board/app/Http/Controllers/V1/Admin/Server/V2nodeController.php#L129)
-- Clash 系订阅生成 `encryption`：[ClashMeta.php:321](file:///D:/wxmuma/v2board/app/Protocols/ClashMeta.php#L321)
-- Singbox 订阅未生成 `encryption`：[Singbox.php:217](file:///D:/wxmuma/v2board/app/Protocols/Singbox/Singbox.php#L217)
+- 面板生成 `private_key` / `password` / `mode` / `rtt` / `ticket`：外部 V2Board 仓库 `app/Http/Controllers/V1/Admin/Server/V2nodeController.php:129`
+- Clash 系订阅生成 `encryption`：外部 V2Board 仓库 `app/Protocols/ClashMeta.php:321`
+- Singbox 订阅未生成 `encryption`：外部 V2Board 仓库 `app/Protocols/Singbox/Singbox.php:217`
 
 ## 5. 客户端支持矩阵
 

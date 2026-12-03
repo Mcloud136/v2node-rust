@@ -65,7 +65,7 @@ ssh root@<node> 'journalctl -u v2node-rust --since "25 hours ago" --no-pager' \
       --min-span-hours 24 --required-mode Optional
 ```
 
-脚本只解析周期快照，自动忽略进程重启前的旧计数器段，输出请求增量、有效令牌增量、时间跨度、模式、`token_valid_ratio` 与 `reject_ratio`。退出码 `0` 表示达到 `--min-ratio`（默认 0.95）、样本数、24 小时时间跨度与 `Optional` 模式门禁；退出码 `2` 表示样本不足或门禁未达到。Node 30 需通过 Node 10 跳板。
+脚本只解析周期快照，自动忽略进程重启前的旧计数器段，输出请求增量、有效令牌增量、时间跨度、模式、`token_valid_ratio` 与 `reject_ratio`。退出码 `0` 表示达到 `--min-ratio`（默认 0.95）、样本数、24 小时时间跨度与 `Optional` 模式门禁；退出码 `2` 表示样本不足或门禁未达到。Node-30 需通过 Node-10 跳板。
 
 ## 告警建议
 

@@ -164,7 +164,7 @@ kid=k2026-01
 node_id=10
 method=GET
 scheme=wss
-normalized_host=hk2.example.com
+normalized_host=node-2.example.com
 raw_request_target=/cdn-api?x=1
 sec_websocket_key=000102030405060708090a0b0c0d0e0f
 iat=1796000000

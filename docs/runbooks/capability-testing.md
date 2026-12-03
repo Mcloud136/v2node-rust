@@ -51,9 +51,9 @@ python3 tests/capability_token_reference.py
 
 ## 灰度验收
 
-- Node 1 required 负向测试通过。
+- Node-1 required 负向测试通过。
 - 观察 24 小时，合法连接无异常。
-- 逐台 Node 3 → Node 10 → Node 30。
+- 逐台 Node-3 → Node-10 → Node-30。
 - 每台保存二进制哈希、配置快照、服务状态和回滚路径。
 
 ## 7 天 WS 基线

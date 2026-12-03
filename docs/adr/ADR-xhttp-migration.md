@@ -1,6 +1,6 @@
 # ADR：VLESS WS → XHTTP 主传输迁移（v3.0）
 
-- 状态：Accepted（2026-12-01 选定 stream-up 主路线；服务端/客户端验证完成；hk2/HK-* 单节点灰度已执行；完整生产灰度仍为 No-Go）
+- 状态：Accepted（2026-12-01 选定 stream-up 主路线；服务端/客户端验证完成；node-2/Node-* 单节点灰度已执行；完整生产灰度仍为 No-Go）
 - 日期：2026-12-01
 - 关联：`ADR-xhttp-poc.md`、`ADR-xhttp-identity-propagation.md`、`ADR-xhttp-real-ip.md`、`docs/runbooks/xhttp.md`、`docs/benchmark-results/2026-12-01-xhttp-cf-mode-comparison.md`、计划 `lucid-sea-carp.md`
 
@@ -31,7 +31,7 @@
 - 网关按**物理节点**部署，读取 Cloudflare 覆盖的 `CF-Connecting-IP`，剥离客户端 XFF/CF 头，写入可信 XFF + marker；Xray 只信任该 marker，fallback PROXY v2 把真实 IP 交给 Rust。
 - v2board 只负责控制面/订阅；网关、marker、证书和 Xray 都在节点本地，不进入面板或订阅。
 - 选择理由：保留设备数/在线 IP 语义；Xray 无用户同步/API 状态；per-user outbound 不会把真实源 IP 自动传给 Rust Bridge。
-- 外部“per-user Xray + Xray API”实施文档与审计表中的 A2/A3 等场景不适用于本模式；审计需按 fallback 重写，A4 采用网关证据。当前 HK 组为受控试运行，P0 缺口（Cloudflare 上传/空闲、Access/WAF、MClash stream-up 门禁、回滚演练）关闭前仍非 Production Ready。
+- 外部“per-user Xray + Xray API”实施文档与审计表中的 A2/A3 等场景不适用于本模式；审计需按 fallback 重写，A4 采用网关证据。当前 测试组为受控试运行，P0 缺口（Cloudflare 上传/空闲、Access/WAF、MClash stream-up 门禁、回滚演练）关闭前仍非 Production Ready。
 
 ### 2. 身份与记账
 
@@ -78,7 +78,7 @@
 用户拍板选择 stream-up 作为主路线，依据与边界：
 
 - 回源协议是决定变量：同一 QUIC 命名 Tunnel 下，H1 明文回源 stream-up 30s 无数据超时；改为 TLS/H2 回源后 stream-up 通过（HTTP 200、约 2.1s），packet-up 同时通过（约 1.8s）。
-- HK/CF 全链路（Clash Verge/Mihomo 1.19.33 + 命名 Tunnel + H2 回源 + Rust Bridge + mock 记账）五项对比：
+- CF 全链路（Clash Verge/Mihomo 1.19.33 + 命名 Tunnel + H2 回源 + Rust Bridge + mock 记账）五项对比：
   - TTFB P50/P95：stream 1.819/2.077s，packet 1.923/2.159s；
   - 10MB 下载：stream 0.718 MB/s，packet 0.738 MB/s（约 -2.7%）；
   - 5MB 上传：stream 0.558 MB/s，packet 0.303 MB/s（+84%）；
@@ -97,8 +97,8 @@
 - Clash Verge 2.5.10（本机安装）内置 Mihomo 1.19.33，订阅 UA 为 `clash-verge/v2.5.10`；面板能力门已放行该 UA，旧版继续 WS。
 - 可信真实 IP（stream-up 回环 + 真实 CF E2E）：本地 H2 网关读取 CF-Connecting-IP、剥离伪造 XFF；fallback + `xver=2` 把 PROXY v2 源地址和完整 VLESS 流交给 Rust；真实 IP 上报、设备限制、同 IP 放行、失败关闭、加密与记账全部通过；临时 CF 资源已清理。
 - Cloudflare：四台生产 cloudflared 均为配置文件的 H1 明文回源；Quick Tunnel 会缓冲流式响应（SSE 8s 0 字节），不能用于 XHTTP 验收。
-- 命名 Tunnel + H2 回源：stream-up 经完整 CF 链路 HTTP 200/577B/约 2.1s；packet-up 约 1.8s；HK/CF 全链路 Mihomo stream-up 含加密、Rust 鉴权/记账可用。
-- 2026-12-01 hk2/HK-* 生产灰度：Node10/HK-1 及子节点 HK-2..HK-10 切到 XHTTP stream-up（hk1 的香港-1..10 保留 WS）；Clash Verge 2.5.10 GUI 实测 HK-1 出口 hk2/HKG、记账增长，2.4.3 UA 不下发 XHTTP。临时使用本机 CA + cloudflared `caPool`，headers 白名单补丁与完整面板发布尚未部署；详见 `docs/runbooks/xhttp.md`。
+- 命名 Tunnel + H2 回源：stream-up 经完整 CF 链路 HTTP 200/577B/约 2.1s；packet-up 约 1.8s；CF 全链路 Mihomo stream-up 含加密、Rust 鉴权/记账可用。
+- 2026-12-01 生产灰度：面板主节点及其子节点切到 XHTTP stream-up（另一组节点保留 WS）；Clash Verge 2.5.10 GUI 实测出口与记账正常，2.4.3 UA 不下发 XHTTP。临时使用本机 CA + cloudflared `caPool`，headers 白名单补丁与完整面板发布尚未部署；详见 `docs/runbooks/xhttp.md`。
 
 ## 后果与未决
 

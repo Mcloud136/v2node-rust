@@ -1,4 +1,4 @@
-   Compiling v2node-rust v0.2.3-rc1 (D:\wxmuma\v2node-rust)
+   Compiling v2node-rust v0.2.3-rc1 (D:\workspace\v2node-rust)
     Finished `bench` profile [optimized] target(s) in 1m 03s
      Running benches\proto_bench.rs (target\release\build\v2node-rust/5e05d08ce00aceff\out\proto_bench-5e05d08ce00aceff.exe)
 Gnuplot not found, using plotters backend

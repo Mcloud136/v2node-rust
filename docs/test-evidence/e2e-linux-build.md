@@ -1,10 +1,10 @@
-# Linux e2e evidence (sops build host)
+# Linux e2e evidence (Linux build host)
 
 - Date: 2026-12-04 (local session), UTC run date in logs `2026-12-03/04`
-- Source under test: working tree of `D:\wxmuma\v2node-rust` (HEAD `c5925a4` + uncommitted fix), packaged excluding `.git`/`target`
+- Source under test: working tree of `D:\workspace\v2node-rust` (HEAD `c5925a4` + uncommitted fix), packaged excluding `.git`/`target`
 - Source archive SHA-256: `039a321f3b80a56653db702b2d3b58e4c5765ba7ae406a4aa0a72f39d69725ef`
 - Remote archive SHA-256: same value (verified on host)
-- Host: sops, x86_64 Linux, 32 vCPU; rustc/cargo 1.100.1; Python 3.14.4; Xray 26.11.9
+- Host: build-host, x86_64 Linux, 32 vCPU; rustc/cargo 1.100.1; Python 3.14.4; Xray 26.11.9
 - Build: `cargo build --workspace` (debug, `/opt/v2node-rust-acceptance/src/target/debug`), exit 0; `v2node-rust --version` = `0.2.3-rc1`
 
 All scripts are the repository's unmodified files. `BIN=/opt/v2node-rust-acceptance/src/target/debug`.

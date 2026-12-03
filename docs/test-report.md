@@ -6,7 +6,7 @@
 - 验收基线：`docs/optimization-plan-2026-12-04.md` §4（测试计划）
 - 环境：
   - Windows 10.0.26200 x64：质量门禁、单元测试、基准冒烟
-  - Linux 构建机 `sops`：x86_64、rustc/cargo 1.100.1、Python 3.14.4、Xray 26.11.9；e2e 使用仓库原样脚本与本工作区源码构建的 debug 二进制。仓库没有 sops 专用入口，README 只约定 `BIN=... bash tests/...`；本机 SSH 配置存在 `sops` 主机，故按 README 的既有方式在该机构建并执行。
+  - Linux 构建机 `build-host`：x86_64、rustc/cargo 1.100.1、Python 3.14.4、Xray 26.11.9；e2e 使用仓库原样脚本与本工作区源码构建的 debug 二进制。仓库没有 build-host 专用入口，README 只约定 `BIN=... bash tests/...`；本机 SSH 配置存在 `build-host` 主机，故按 README 的既有方式在该机构建并执行。
 - 测试源码一致性：本地工作区源码包 SHA-256 `039a321f3b80a56653db702b2d3b58e4c5765ba7ae406a4aa0a72f39d69725ef`，远程解包后 SHA-256 相同；远程二进制 `v2node-rust --version` = `0.2.3-rc1`
 
 ## 结论
@@ -80,7 +80,7 @@
 
 ## 三、Linux e2e（真实入口）
 
-使用工作区源码在 `sops` 构建 debug 二进制，按仓库原样脚本执行。证据：`test-evidence/e2e-linux-sops.md`。
+使用工作区源码在 `build-host` 构建 debug 二进制，按仓库原样脚本执行。证据：`test-evidence/e2e-linux-build.md`。
 
 | 脚本 | 结果 |
 |---|---|
@@ -122,7 +122,7 @@ UDP 失败已用基线 `c5925a4` 复现同样错误，并查到 `docs/benchmark-
 
 ### Linux 补充尝试（非验收）
 
-在 `sops`（Intel Xeon E5-2690 v4，32 vCPU 拓扑，共享机）上另外构建 release 版 L3 基准并运行：
+在 `build-host`（Intel Xeon E5-2690 v4，32 vCPU 拓扑，共享机）上另外构建 release 版 L3 基准并运行：
 
 - 首次 `--full` 因默认 `ulimit -n 1024` 在 1000 会话档失败（`Connection reset by peer`）；提高到 65535 后完成。
 - 完整档 3 轮：W11 p50 940.3 us / p99 1130.7 us；W12 p50 3.86 ms / p99 4.02 ms（259.3 MiB/s）；W13 1/40/200/1000 = 45.06/95.33/316.48/1596.85 ms，RSS 8.5 MiB。
@@ -223,5 +223,5 @@ Windows 预览多次运行波动大，且与本次结果多处相差 >5%（W11 p
 - `test-evidence/defaults-and-negative-checks.txt`：默认值、版本、API/协议、敏感信息检查
 - `test-evidence/bench-l3-quick.log`、`bench-l3-quick-run2.log`、`bench-l3-full.log`、`bench-l2-pump.log`、`bench-proto-criterion.log`：Windows 基准原始输出
 - `test-evidence/linux-l3-quick.log`、`linux-l3-full.log`：Linux 共享机补充基准（非验收）
-- `test-evidence/e2e-linux-sops.md`：Linux e2e 命令、通过标记、UDP 失败基线复现
+- `test-evidence/e2e-linux-build.md`：Linux e2e 命令、通过标记、UDP 失败基线复现
 - `test-evidence/semaphore-shrink-caveat.txt`：semaphore 降容行为与代码/测试断言

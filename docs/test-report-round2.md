@@ -5,7 +5,7 @@
 - 需求基线：`docs/optimization-plan-2026-12-04.md` §4
 - 环境：
   - Windows 10.0.26200 x64：fmt/clippy/build/test、L3 基准
-  - Linux 构建机 `sops`：x86_64、rustc/cargo 1.100.1、Python 3.14.4、Xray 26.11.9；按上一轮 `BIN=... bash tests/...` 方式构建并执行
+  - Linux 构建机 `build-host`：x86_64、rustc/cargo 1.100.1、Python 3.14.4、Xray 26.11.9；按上一轮 `BIN=... bash tests/...` 方式构建并执行
 - 源码一致性：工作区源码包 SHA-256 `4bd7ea8af523aa54e8be8182c50250f30d3251b56531cfc97860a29eb70b553b`，远程解包后相同；远程二进制 `v2node-rust --version` = `0.2.3-rc1`
 
 ## 结论
@@ -39,7 +39,7 @@ Windows target 分布：
 
 唯一 ignored 仍为 `xray_api::tests::live_xray_api_smoke`（`requires a live loopback Xray API`）。
 
-Linux `sops` 上 `cargo test --workspace`：**207 passed / 0 failed / 1 ignored**（main 162 passed + 1 ignored）。Linux 比 Windows 多 2 个 `cfg(unix)` 测试：
+Linux `build-host` 上 `cargo test --workspace`：**207 passed / 0 failed / 1 ignored**（main 162 passed + 1 ignored）。Linux 比 Windows 多 2 个 `cfg(unix)` 测试：
 
 - `node::tests::spool_files_are_private_and_leave_no_temp_file`（本轮新增）
 - `tls::tests::existing_private_key_permissions_are_corrected`（既有）
@@ -69,7 +69,7 @@ Linux `sops` 上 `cargo test --workspace`：**207 passed / 0 failed / 1 ignored*
 | `limits::tests::expand_takes_effect_immediately` | Passed | 2→5 后立即可接纳到 5，第 6 个拒绝 |
 | `limits::tests::zero_means_unlimited` | Passed | `max=0` 不限制 |
 
-补充代码检查：`ConnectionLimiter` 为 `max/active` 原子计数 + RAII permit；`NodeManager::apply_config` 复用同一对象并 `set_max`，listener/bridge 无需重绑。**边界**：未在 sops 做真实进程的 4→2 热更新 e2e；`0→N` 时旧连接未计数，属于过渡期语义，未测试。
+补充代码检查：`ConnectionLimiter` 为 `max/active` 原子计数 + RAII permit；`NodeManager::apply_config` 复用同一对象并 `set_max`，listener/bridge 无需重绑。**边界**：未在 build-host 做真实进程的 4→2 热更新 e2e；`0→N` 时旧连接未计数，属于过渡期语义，未测试。
 
 ### M2：停机/投递截止
 
@@ -78,7 +78,7 @@ Linux `sops` 上 `cargo test --workspace`：**207 passed / 0 failed / 1 ignored*
 | `delivery_deadline_bounds_hanging_panel_and_never_leaves_sending` | Passed | 面板黑洞；deadline 300ms；实际 <2s 返回；批次为 Unknown（非 Sending）；spool 落盘为 Unknown；只发 1 次 |
 | `finish_traffic_bounds_shutdown_and_persists_unknown` | Passed | 黑洞面板；deadline 400ms；实际 <2s；无 Sending；spool 持久化 Unknown；batch id 保留 |
 
-补充：sops 的 `e2e_resilience.sh` SIGTERM 段（正常面板）测得节点日志 `shutdown signal received → node runtime stopped` = **1.828s**，小于 `DrainTimeoutSecs(4)+3`。**边界**：未做“面板黑洞 + 完整进程 stop”的端到端测试，M2 的完整 stop 仍有单测/组件级边界。
+补充：build-host 的 `e2e_resilience.sh` SIGTERM 段（正常面板）测得节点日志 `shutdown signal received → node runtime stopped` = **1.828s**，小于 `DrainTimeoutSecs(4)+3`。**边界**：未做“面板黑洞 + 完整进程 stop”的端到端测试，M2 的完整 stop 仍有单测/组件级边界。
 
 ### M3：上报任务 abort 后同 batch id 重放
 
@@ -106,7 +106,7 @@ Linux `sops` 上 `cargo test --workspace`：**207 passed / 0 failed / 1 ignored*
 
 ## 三、Linux e2e
 
-证据：`test-evidence/round2/e2e-linux-sops.md`。
+证据：`test-evidence/round2/e2e-linux-build.md`。
 
 ### 12 个既有脚本：全部 Passed
 
@@ -186,7 +186,7 @@ echo "198.18.1.1 127.0.0.1 $DNS_NAME # $HOSTS_TAG" >> /etc/hosts
 
 异常：quick 8 会话与 full 40 会话的 p99 达 304/323 ms，远高于同一轮 p50；属于 Windows 本机调度/后台噪声，未受控。与第一轮 full 相比，W13-40 p50 +24%、200 p50 +26%、1000 p50 -10%，方向不一致，不能作为回退/收益判据。
 
-### Linux sops（共享机，未受控）
+### Linux build-host（共享机，未受控）
 
 | workload | quick（5 轮） | full（3 轮） |
 |---|---|---|
@@ -222,7 +222,7 @@ echo "198.18.1.1 127.0.0.1 $DNS_NAME # $HOSTS_TAG" >> /etc/hosts
 
 - DNS 竞速：e2e unverified；单元测试只覆盖“首地址 refuse”，未覆盖真实 SYN 丢弃的 1×timeout 行为。
 - M2/M3：`finish_traffic`/abort 为组件级测试；缺完整进程的“黑洞面板 + SIGTERM”和“配置热更新 abort”e2e。
-- M1：4→2 shrink/grow 单元覆盖充分；未做 sops 真实进程热更新 e2e；`0→N` 过渡期旧连接未计数，未测试。
+- M1：4→2 shrink/grow 单元覆盖充分；未做 build-host 真实进程热更新 e2e；`0→N` 过渡期旧连接未计数，未测试。
 - B1：单元测试已用真实 TCP mock 校验 body 求和；未在完整节点+面板链路做重复 uid 端到端。
 
 ### 5. 基准
@@ -233,7 +233,7 @@ Windows/Linux 均未受控；Windows p99 出现 300ms 级尖峰，Linux 共享�
 
 - `test-evidence/round2/quality-gates.txt`、`quality-fmt.log`、`quality-clippy.log`、`quality-build.log`、`quality-test.log`
 - `test-evidence/round2/targeted-tests.txt`
-- `test-evidence/round2/e2e-linux-sops.md`
+- `test-evidence/round2/e2e-linux-build.md`
 - `test-evidence/round2/linux-cargo-test-summary.txt`
 - `test-evidence/round2/defaults-and-negative-checks.txt`
 - `test-evidence/round2/hygiene-scan.txt`

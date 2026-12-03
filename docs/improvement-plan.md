@@ -1,6 +1,7 @@
 # v2node-rust 完善推进计划
 
 > 编制日期：2026-11-14 ｜ 最近修订：2026-11-14（增量补齐：R11、基准豁免条款、归档命名）
+> 状态更新（2026-12-04）：v0.2.4 已发布；内核优化与 resilience 验收完成，生产尚未部署。
 > 事实基线：本地 `main` @ `a742bdf`（**ahead origin/main 3**）；`origin/main` @ `ea2875e`；生产四节点运行 `v0.2.0`
 > 适用范围：本仓库（节点端 + `v2node-proto`），不含面板与独立客户端仓库
 > 进度载体：本文件为唯一进度载体。原 `TODO.md` 已归档为 `.workbuddy/TODO.archived.md`（不入库，首行含归档说明）；[m1-completion-plan.md](m1-completion-plan.md) 为历史归档
@@ -45,7 +46,7 @@ Linux CI 测试数为 **78**（多 1 个 Unix-only 测试 `existing_private_key_
 | B5a-proto | proto 公开项文档 | P2 | done | 7 项补 ///（含 # Errors）+ 3 个 # Examples |
 | B5a-main | 主 crate 公开项文档 | P2 | todo | 110 项；估时 **4–5d**（全量，非 2d） |
 | B5c | 严格模式分批收敛 | P2 | todo | 目标以**生产区 90** 为准；分批见 §3 |
-| B6 | 其余三台 journald + Apport | P1 | todo | srv85 已完成；需运维窗口 |
+| B6 | 其余三台 journald + Apport | P1 | todo | node-10-host 已完成；需运维窗口 |
 | C1a | 热更新字段分类 | 后续 | todo | 监听类/运行类/面板连接类三组 |
 | C1b | 节点集增删原位应用 | 后续 | todo | 依赖 C1a |
 | C1c | 面板连接参数热替换 | 后续 | todo | 依赖 C1a |
@@ -162,7 +163,7 @@ cargo clippy --workspace --all-targets --message-format=short \
 
 ### B6 其余三台 journald + Apport
 
-srv85 已完成（journald 200M/50M、Apport enabled=0）。其余三台需统一运维窗口，验收 `journalctl --disk-usage` < 200M。
+node-10-host 已完成（journald 200M/50M、Apport enabled=0）。其余三台需统一运维窗口，验收 `journalctl --disk-usage` < 200M。
 
 ### C1 热更新剩余范围
 
@@ -198,8 +199,8 @@ srv85 已完成（journald 200M/50M、Apport enabled=0）。其余三台需统�
 | P2-1 发布 v0.1.1 | 已过时（0.1.1→0.2.0 均已发布） |
 | P2-2 真实 ACME | deferred（§2 决策 2） |
 | P2-3 配置原位重载 | 大部分 done（v0.2.0）；剩余 = C1a/b/c |
-| P2-4 journald | srv85 done；其余 = B6 |
-| P3-1 Apport | srv85 done；其余随 B6 |
+| P2-4 journald | node-10-host done；其余 = B6 |
+| P3-1 Apport | node-10-host done；其余随 B6 |
 | P3-2 arm64 | = D1 |
 | P3-3 pprof/访问日志 | = D2 |
 | P3-4 幂等键 | 节点侧 done；面板补丁入库 = D3 |
@@ -267,7 +268,7 @@ L1 基准证据：[2026-11-14-b3-redline-fix.md](benchmark-results/2026-11-14-b3
 | ID | 风险 | 概率 | 影响 | 缓解 |
 |---|---|---|---|---|
 | R1 | 外部输入延迟 | — | — | 已消解：ACME 延后，不阻塞关闭 |
-| R2 | 无隔离测试环境，E2E 需借生产机 | 高 | 高 | srv85 隔离实例（独立端口/目录/spool，不碰生产配置与 systemd）；留 kill 与回滚 |
+| R2 | 无隔离测试环境，E2E 需借生产机 | 高 | 高 | node-10-host 隔离实例（独立端口/目录/spool，不碰生产配置与 systemd）；留 kill 与回滚 |
 | R3 | 性能改动未经 Linux E2E | 中 | 高 | 远端 CI 已验证；部署前必须跑 8 e2e + 1 interop |
 | R4 | 记录层修复引入 P99 回退 | 中 | 中 | 附 L1 before/after，交替 A/B 判定，P99 >5% 不合并。**L1 仅覆盖 Windows 本机**，Linux 侧待构建机复测；路径未改动的 workload 按 benchmark-spec §5.7 豁免 |
 | R5 | C1 热更新竞态 | 中 | 高 | 保持"先停任务后换 listener"不变量；三子任务独立验收；保留回滚 |

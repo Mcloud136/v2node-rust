@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "Cross-language fixed vector for wxmuma capability token v1",
+  "description": "Cross-language fixed vector for example capability token v1",
   "secret_base64url": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
   "request": {
     "kid": "k2026-01",

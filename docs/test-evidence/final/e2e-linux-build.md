@@ -1,11 +1,11 @@
-# Final2 Linux e2e evidence (sops)
+# Final2 Linux e2e evidence (build-host)
 
 - Date: 2026-12-04
 - Source: current working tree (HEAD `c5925a4` + uncommitted fixes), packaged without `.git`/`target`
 - Source archive SHA-256: `06471f6658a9359985f99406e9911c6476fe93379ccc7e697e730a8831d41de1`
 - Script SHA-256: `1e41aeb7f25a324f77eddc748b25c16f7c0e06cd1a3a1c8a2e5a123b1f1a4709`
 - Remote archive/script SHA-256: same values
-- Host: sops, x86_64, 32 vCPU; rustc/cargo 1.100.1; Python 3.14.4; Xray 26.11.9; iptables 1.8.11 (nf_tables); iproute2 6.19.0
+- Host: build-host, x86_64, 32 vCPU; rustc/cargo 1.100.1; Python 3.14.4; Xray 26.11.9; iptables 1.8.11 (nf_tables); iproute2 6.19.0
 - Build: `cargo build --workspace` (debug) exit 0; `v2node-rust --version` = `0.2.3-rc1`
 - Linux `cargo test --workspace`: **209 passed / 0 failed / 1 ignored**（上一轮记录）
 - `BIN=/opt/v2node-final2/target/debug`

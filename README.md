@@ -1,12 +1,15 @@
 # v2node-rust
 
+> 当前发布：**v0.2.4**（2026-12-04） · [GitHub Release](https://github.com/Mcloud136/v2node-rust/releases/tag/v0.2.4)
+
 基于 Rust 的 V2Board v2node 节点端，独立于 Go 版 `v2node` 仓库。节点在 Rust 内直接实现所需的 VLESS 服务端协议子集，不依赖、不调用 Go xray-core。
 
 > 这不是完整 xray-core 的 Rust 移植。当前 M1 只实现 v2node 节点侧需要的协议与传输；REALITY、routes 等后续能力按需增量实现。
 
-## 已实现（M1）
+## 已实现（M1 / v0.2.4）
 
 - VLESS over WebSocket，TCP 与 UDP 转发
+- XHTTP stream-up 入口与 `xhttp_gateway`：Xray 仅负责传输，Rust Bridge 负责鉴权、用户同步、限速与流量记账
 - TLS 终止：`cert_mode` 支持 `none` / `file` / `self` / `remote` / `dns` / `http`，证书热重载、SNI 校验
 - ACME：Let's Encrypt + Cloudflare，HTTP-01 与 DNS-01 签发并热加载
 - VLESS Encryption：`mlkem768x25519plus`，`native` / `xorpub` / `random`，1-RTT
@@ -15,12 +18,13 @@
 - 配置/日志热更新、listener 原位切换、PID 不变
 - 私网/回环目标默认拦截，WS 头部/消息大小上限，连接总数上限
 - WebSocket Upgrade 能力令牌：每节点独立 HMAC、Host/path/Key/时间/nonce 绑定、双密钥轮换、默认 `off`
+- 稳定性：有界 SIGTERM 排水与停机 counters 冲洗、连接上限热调整、429/5xx 退避与重复 uid 聚合、DNS 正/负缓存与 Happy Eyeballs、WS 半关闭排水、Bridge 热更新、TCP keepalive
 
 ## 性能对比
 
 在同一节点、同一配置和同一入口下与 Go v0.4.6 实测：空载内存约 7.7–8.0 MiB（Go 版 55–64 MiB），16 并发 × 1 MiB 完成时间为 Go 版的约 78%–85%（快约 15%–22%），服务端 CPU 少约 30%–40%。单流吞吐和公网经 Cloudflare 的绝对值差异较小，受链路影响大。
 
-完整测试方法、数据和边界见 [Rust 版与 Go 版性能对比](docs/performance-comparison.md)。
+上述对比基于 v0.1.0 数据；v0.2.3/v0.2.4 继续优化热路径、连接上限、停机与上报链路，最新验收见 [最终验收报告](docs/test-report-final.md)。完整测试方法、数据和边界见 [Rust 版与 Go 版性能对比](docs/performance-comparison.md)。
 
 ## 构建
 
@@ -85,7 +89,7 @@ tar -czf dist/v2node-rust-linux-amd64.tar.gz \
 # 默认仓库是 Mcloud136/v2node-rust；如你的仓库不同请设置
 export V2NODE_RUST_REPO=owner/v2node-rust
 sudo -E bash script/install.sh   # 最新版
-sudo -E bash script/install.sh 0.1.0
+sudo -E bash script/install.sh 0.2.4
 ```
 
 若 GitHub 不可达，直接用 `--local` 安装已上传的构建产物。
@@ -96,7 +100,7 @@ sudo -E bash script/install.sh 0.1.0
 v2node-rust              # 管理菜单
 v2node-rust install      # 安装（透传 install.sh 参数）
 v2node-rust update       # 更新到最新版
-v2node-rust update 0.1.0 # 更新到指定版本
+v2node-rust update 0.2.4 # 更新到指定版本
 v2node-rust start|stop|restart|status
 v2node-rust enable|disable
 v2node-rust log
@@ -194,6 +198,11 @@ bash tests/e2e_encryption.sh
 bash tests/e2e_acme.sh
 bash tests/interop_xray.sh
 bash tests/e2e_resilience.sh   # 429 退避 / SIGTERM 排水 / WS 半关闭 / DNS 竞速（root 可选）
+bash tests/xhttp_gateway_e2e.sh
+bash tests/xhttp_loopback_smoke.sh   # 默认 UDP 为已知 No-Go；TCP 用 SKIP_UDP=1
+bash tests/xhttp_two_user.sh
+bash tests/xhttp_scale.sh
+bash tests/xhttp_real_ip.sh
 ```
 
 真实 Let's Encrypt + Cloudflare 验证（不使用 Pebble / mock，需测试专用域名与 API Token）：
@@ -210,6 +219,8 @@ bash tests/e2e_acme_real.sh
 ## 文档
 
 - [完善推进计划](docs/improvement-plan.md)（当前进度载体）
+- [2026-12-04 内核优化与稳定性方案](docs/optimization-plan-2026-12-04.md)
+- [最终验收报告](docs/test-report-final.md)
 - [Rust 版与 Go 版性能对比](docs/performance-comparison.md)
 - [VLESS Encryption 生产配置](docs/vless-encryption-prod.md)
 - [M1 阶段完成情况（历史归档）](docs/m1-completion-plan.md)

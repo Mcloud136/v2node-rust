@@ -1,10 +1,12 @@
 # 最终验收复跑报告：v2node-rust 0.2.3-rc1
 
+> 发布说明：验收后版本号已推进并发布为 **v0.2.4**；被测代码与发布提交一致，仅版本号/文档变更。本文保留 `0.2.3-rc1` 构建标识。
+
 - 验收日期：2026-12-04
 - 测试对象：当前工作区（HEAD `c5925a4` + 未提交修正），版本 `0.2.3-rc1`
 - 需求基线：`docs/optimization-plan-2026-12-04.md` §4；方法参照 `docs/test-report-round2.md`
-- 源码一致性：本轮 stock 源码包 SHA-256 `06471f6658a9359985f99406e9911c6476fe93379ccc7e697e730a8831d41de1`，sops 解包后相同；脚本 SHA-256 `1e41aeb7f25a324f77eddc748b25c16f7c0e06cd1a3a1c8a2e5a123b1f1a4709`。
-- 环境：sops Linux x86_64，rustc/cargo 1.100.1，Python 3.14.4，Xray 26.11.9，iptables 1.8.11（nf_tables），iproute2 6.19.0
+- 源码一致性：本轮 stock 源码包 SHA-256 `06471f6658a9359985f99406e9911c6476fe93379ccc7e697e730a8831d41de1`，build-host 解包后相同；脚本 SHA-256 `1e41aeb7f25a324f77eddc748b25c16f7c0e06cd1a3a1c8a2e5a123b1f1a4709`。
+- 环境：build-host Linux x86_64，rustc/cargo 1.100.1，Python 3.14.4，Xray 26.11.9，iptables 1.8.11（nf_tables），iproute2 6.19.0
 
 ## 结论
 
@@ -14,7 +16,7 @@
 
 ## 0. 最终 stock 复跑（本轮，2026-12-04）
 
-- 脚本 SHA-256：`1e41aeb7f25a324f77eddc748b25c16f7c0e06cd1a3a1c8a2e5a123b1f1a4709`（本地与 sops 一致）
+- 脚本 SHA-256：`1e41aeb7f25a324f77eddc748b25c16f7c0e06cd1a3a1c8a2e5a123b1f1a4709`（本地与 build-host 一致）
 - 源码包 SHA-256：`06471f6658a9359985f99406e9911c6476fe93379ccc7e697e730a8831d41de1`
 - 说明：上一轮测试清理删除了 `/opt/v2node-final2`，本轮为取得 stock 运行所需 BIN 做了一次 debug 重建（产品源码未改）；构建 exit 0，`v2node-rust --version` = `0.2.3-rc1`。
 
@@ -46,10 +48,10 @@ RESILIENCE_E2E_PASS dns=pass dir=/tmp/v2node-e2e-resilience
 ## 1. 同步与构建（上一轮记录）
 
 ```bash
-cd /d/wxmuma/v2node-rust
+cd /d/example/v2node-rust
 tar -czf /tmp/v2node-final2-src.tgz --exclude=./target --exclude=./.git ...
-scp /tmp/v2node-final2-src.tgz sops:/opt/v2node-final2-src.tgz
-ssh sops 'cd /opt/v2node-final2 && cargo build --workspace'
+scp /tmp/v2node-final2-src.tgz build-host:/opt/v2node-final2-src.tgz
+ssh build-host 'cd /opt/v2node-final2 && cargo build --workspace'
 ```
 
 - 本地/远程 SHA-256 均为 `e4083f1e...dae936f`。
@@ -132,7 +134,7 @@ RESILIENCE_E2E_PASS dns=pass dir=/tmp/v2node-e2e-resilience
 ## 9. 证据索引
 
 - `test-evidence/final/stock-run.log`、`stock-run-summary.txt`（本轮 stock 完整输出与关键数字）
-- `test-evidence/final/e2e-linux-sops.md`
+- `test-evidence/final/e2e-linux-build.md`
 - `test-evidence/final/linux-test-summary.txt`
 - `test-evidence/final/e2e-12-scripts.txt`
 - `test-evidence/final/e2e-resilience-markers.txt`

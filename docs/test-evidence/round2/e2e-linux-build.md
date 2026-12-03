@@ -1,10 +1,10 @@
-# Round2 Linux e2e evidence (sops)
+# Round2 Linux e2e evidence (build-host)
 
 - Date: 2026-12-04
 - Source: working tree (HEAD `c5925a4` + uncommitted round2 fixes), packaged without `.git`/`target`
 - Source archive SHA-256: `4bd7ea8af523aa54e8be8182c50250f30d3251b56531cfc97860a29eb70b553b`
 - Remote archive SHA-256: same value
-- Host: sops, x86_64 Linux, 32 vCPU; rustc/cargo 1.100.1; Python 3.14.4; Xray 26.11.9
+- Host: build-host, x86_64 Linux, 32 vCPU; rustc/cargo 1.100.1; Python 3.14.4; Xray 26.11.9
 - Build: `cargo build --workspace` (debug) exit 0; `v2node-rust --version` = `0.2.3-rc1`
 - All scripts are repository files; `BIN=/opt/v2node-round2/target/debug`
 
@@ -97,7 +97,7 @@ A temporary copy replaced the single hosts line with two lines (`198.18.1.1 $DNS
 
 ## Linux cargo test
 
-- `cargo test --workspace` on sops: **207 passed / 0 failed / 1 ignored**.
+- `cargo test --workspace` on build-host: **207 passed / 0 failed / 1 ignored**.
 - Windows was 205; Linux adds two `cfg(unix)` tests:
   - `node::tests::spool_files_are_private_and_leave_no_temp_file` (new)
   - `tls::tests::existing_private_key_permissions_are_corrected` (pre-existing)

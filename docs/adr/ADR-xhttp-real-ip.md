@@ -79,16 +79,16 @@ Cloudflare 边缘始终覆盖 `CF-Connecting-IP` 为真实客户端地址，且�
 - stream-up 回环 E2E：Xray 26.11.9 fallback + `xver: 2` + Rust Bridge，VLESS Encryption 1-RTT；真实 IP `203.0.113.10` 到达 Rust 并上报；`203.0.113.11` 被设备限制拒绝；同 IP 新连接放行；无标记请求源地址为 `127.0.0.1` 被 Rust 拒绝；删除用户后新连接失败、已建立长连接在 2.5–2.6s 内关闭；Xray 重启与 Rust 崩溃重启后新连接均直接恢复；记账非零；TLS/H2 变体同样通过。
 - fallback 规模：100/1,000/5,000 用户启动 679/136/245ms，Rust RSS 23/24/28MB，Xray RSS 约 33MB，FD 15/13；首尾用户经 stream-up 取回完整响应。
 - release 构建（12MB）复跑：stream-up 普通/TLS-H2 E2E 全绿；5,000 用户 fallback 启动 134ms、Rust RSS 15MB、FD 15。
-- Node10（hk2，旧 glibc）使用 `x86_64-unknown-linux-musl` 静态 release 复跑 TLS-H2 fallback E2E 全绿；撤销活动连接 2.3s。gnu release 在 Node10 会因 `GLIBC_2.32/2.33/2.34 not found` 无法启动。
+- Node-10（node-2，旧 glibc）使用 `x86_64-unknown-linux-musl` 静态 release 复跑 TLS-H2 fallback E2E 全绿；撤销活动连接 2.3s。gnu release 在 Node-10 会因 `GLIBC_2.32/2.33/2.34 not found` 无法启动。
 - Mihomo 1.19.33（Clash Verge 内核）经真实 CF 临时 Tunnel + stream-up + VLESS Encryption 连接 fallback：HTTP 200、200003B；Rust 上报真实公网 IP，未上报回环地址。该测试用客户端头模拟边缘注入，生产仍以 Cloudflare 规则为准。
 - 同一 Mihomo 测试在本地回环 fallback 也通过（HTTP 200、200003B）。
 - 本地回环网关 E2E：客户端同时发送伪造 `X-Forwarded-For: 198.51.100.9` 与 `CF-Connecting-IP: 203.0.113.10`；网关剥离伪造 XFF、写入可信 XFF 后，Rust 只上报 `203.0.113.10`。
 - 真实 Cloudflare 网关 E2E：临时命名 Tunnel + H2 回源 + stream-up + 网关 + Xray h2c + Rust；客户端伪造 XFF 被网关剥离，Rust 上报真实公网 IP，无回环地址。普通客户端（不带任何 XFF/marker）同样通过；Mihomo 1.19.33 使用无 XFF/marker 的普通配置也返回 HTTP 200/200003B，带伪造 XFF 时仍报告真实 IP。临时 Tunnel/CNAME 与 Token 副本均已清理。
-- Clash Verge 2.5.10 GUI 导入（2026-12-01，内核 alpha-69c1631）：通过本地测试订阅 URL（节点字段与面板下发一致）在 GUI 导入标准 XHTTP stream-up + Encryption 节点，客户端不配置网关/XFF/marker；经真实 CF 临时命名 Tunnel → hk2 网关 → Xray H2C → Rust fallback，公网出口为 hk2/HKG，200KB 私有回环请求 HTTP 200/200003B；Rust 上报客户端真实 IPv4/IPv6，无回环地址；推送记账非零。测试栈回源为自签证书 + noTLSVerify，生产仍须受信证书。测试后已删除测试订阅、临时 Tunnel/CNAME、临时 DNS Token 与节点临时目录。
+- Clash Verge 2.5.10 GUI 导入（2026-12-01，内核 alpha-69c1631）：通过本地测试订阅 URL（节点字段与面板下发一致）在 GUI 导入标准 XHTTP stream-up + Encryption 节点，客户端不配置网关/XFF/marker；经真实 CF 临时命名 Tunnel → node-2 网关 → Xray H2C → Rust fallback，公网出口为 node-2/REGION，200KB 私有回环请求 HTTP 200/200003B；Rust 上报客户端真实 IPv4/IPv6，无回环地址；推送记账非零。测试栈回源为自签证书 + noTLSVerify，生产仍须受信证书。测试后已删除测试订阅、临时 Tunnel/CNAME、临时 DNS Token 与节点临时目录。
 - 真实 CF 大流量：50MiB 下载/上传 12s/9s；95MiB（约 100MB 十进制）下载/上传 24s/19s，均成功。100MiB（104,857,600B）下载被截断，说明实际边界接近 100MB；生产大请求体需按此限制设计并继续做 30 分钟长稳。
 - Xray 配置 `xray run -test` 通过；`clients: []`、`decryption: none`、`fallbacks`、`sockopt.trustedXForwardedFor`、stream-up + H2C 均正确生成。
 - 单测覆盖 PROXY v2 IPv4/IPv6 解析、非法签名/命令拒绝、回环源地址拒绝、同 IP 活跃连接放行。
-- 网关加固（2026-12-01）：单测覆盖私网/CGNAT/链路本地/IPv4 映射回环拒绝、转发头剥离、marker 文件与保留头拒绝、upstream 回环校验；hk2 回环 E2E 通过，marker 未写日志，TCP 探活不再产生 WARN。
+- 网关加固（2026-12-01）：单测覆盖私网/CGNAT/链路本地/IPv4 映射回环拒绝、转发头剥离、marker 文件与保留头拒绝、upstream 回环校验；node-2 回环 E2E 通过，marker 未写日志，TCP 探活不再产生 WARN。
 
 ## 已知限制：Cloudflare 空闲长连接
 

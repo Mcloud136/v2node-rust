@@ -14,7 +14,7 @@
   - `cargo fmt --check` → exit 0
   - `cargo clippy --workspace --all-targets --offline -- -D warnings` → exit 0
   - `cargo test --workspace --offline` → **205 passed / 0 failed / 1 ignored**（11+9+17+160+5+3），与实现方声明一致；`docs/test-evidence/round2/quality-test.log` 记录同值
-- Linux e2e：本轮证据目录 `docs/test-evidence/round2/` 只有 Windows 质量门禁与 targeted 单测日志，**没有**新增 e2e 的 sops 运行记录；上一轮 `docs/test-evidence/e2e-linux-sops.md` 的源码 SHA 对应第一轮包，早于本轮脚本。
+- Linux e2e：本轮证据目录 `docs/test-evidence/round2/` 只有 Windows 质量门禁与 targeted 单测日志，**没有**新增 e2e 的 build-host 运行记录；上一轮 `docs/test-evidence/e2e-linux-build.md` 的源码 SHA 对应第一轮包，早于本轮脚本。
 
 ## 1. B1（合并批次重复 uid 丢账）—— 闭环
 
@@ -95,7 +95,7 @@
 - 证据/影响：按 `/etc/hosts(5)` 单地址语法，该行只建立 `dns-race-e2e.test → 198.18.1.1` 一条映射，“127.0.0.1”被当作主机名别名。因此以 root 实跑时目标只有黑洞地址，`TcpConnectTimeoutSecs=2` 后必然失败于 `DNS race connection failed`——脚本无法通过；而以非 root/容器只读 `/etc/hosts` 运行时该段打印 SKIP，脚本末尾仍打印 `RESILIENCE_E2E_PASS`，形成“DNS 段未测也总 PASS”的假阳性。
 - 另：`docs/test-evidence/round2/` 无该脚本在 Linux 的通过记录；因此计划 §4.3 的“DNS 竞速”断言实际上既未证明、当前也无法证明。
 - 建议修复（最小改动）：改成两行并保持黑洞地址在前，例如
-  `198.18.1.1 $DNS_NAME # tag` 与 `127.0.0.1 $DNS_NAME # tag`；总 PASS 行区分 `dns=pass|skip`，验收口径要求 `dns=pass`；在 sops 上实跑并把通过标记归档到 round2 证据。
+  `198.18.1.1 $DNS_NAME # tag` 与 `127.0.0.1 $DNS_NAME # tag`；总 PASS 行区分 `dns=pass|skip`，验收口径要求 `dns=pass`；在 build-host 上实跑并把通过标记归档到 round2 证据。
 
 ### Minor（均不阻塞代码合入）
 
@@ -125,13 +125,13 @@
 | 版本/依赖 | `Cargo.toml` 仍 `0.2.3-rc1`；依赖仅上一轮新增的 `socket2 0.6.5`（与 lock 一致），`limits.rs` 仅用 std |
 | 提交/tag | 无（HEAD 仍 `c5925a4`） |
 | 默认开启的两个新行为 | `TcpKeepaliveSecs=60`、`DnsCacheTtlSecs=30` 默认开启，可配 0 关闭；CHANGELOG/README/config.example 已记录，符合既定“开箱即用+可回退”偏好 |
-| 安全/敏感信息 | 新增日志未见 token/密钥/URL；e2e 使用随机 UUID、`ApiKey: "test"`、`/tmp` 临时目录、`/etc/hosts` 清理；`hk2.wxmuma.cc.cd` 为既有 e2e 约定的 Host 校验域名，非凭据 |
+| 安全/敏感信息 | 新增日志未见 token/密钥/URL；e2e 使用随机 UUID、`ApiKey: "test"`、`/tmp` 临时目录、`/etc/hosts` 清理；`node2.example.com` 为既有 e2e 约定的 Host 校验域名，非凭据 |
 
 ## 8. 对新增 e2e 的独立结论
 
 | 脚本 | 结论 |
 |---|---|
-| `tests/e2e_resilience.sh` | 429/SIGTERM/WS 半关闭三段设计合理、断言真实（真实 HTTP mock、真实 SIGTERM、真实 origin FIN+尾部上传）；**DNS 段因 `/etc/hosts` 写法错误不可通过，且非 root 时 SKIP 仍打印总 PASS**；无本轮 Linux 实跑证据。判定：**不可作为验收证据，直至修复并在 sops 实跑通过** |
+| `tests/e2e_resilience.sh` | 429/SIGTERM/WS 半关闭三段设计合理、断言真实（真实 HTTP mock、真实 SIGTERM、真实 origin FIN+尾部上传）；**DNS 段因 `/etc/hosts` 写法错误不可通过，且非 root 时 SKIP 仍打印总 PASS**；无本轮 Linux 实跑证据。判定：**不可作为验收证据，直至修复并在 build-host 实跑通过** |
 | `tests/e2e_origin.py` | 模式与记录逻辑正确；echo 模式用 0.15s 静默判读完整 payload，在极端调度抖动下有截断风险（本机回环影响很小） |
 | `tests/vless_ws_probe.py` | RFC6455+VLess 固定头实现正确（IPv4/IPv6/域名分支、掩码、Ping/Pong、Close）；不打印 UUID/payload；“origin FIN 后继续上传”场景刻意在收到服务端 Close 后发送数据帧，属测试所需的“对抗式”客户端行为，脚本内已注明 |
 
@@ -141,7 +141,7 @@
 - **批次整体：暂不可进入验收。** 唯一阻塞项是 **E1（验收基建）**：`tests/e2e_resilience.sh` 的 DNS 段写法错误、非 root 时静默跳过仍总 PASS，且本轮新增 e2e 没有任何 Linux 实跑证据。计划 §4.3 的“DNS 竞速/429 退避/SIGTERM 排水/WS 半关闭”e2e 门禁因此不成立。
 - 进入验收的前置条件：
   1. 修正 `e2e_resilience.sh` DNS 段（两行 hosts 映射）并让总 PASS 区分 `dns=pass/skip`；
-  2. 在 sops 构建机实跑四段 e2e 并归档通过标记（含 `RESILIENCE_E2E_PASS` 与各段编号），补 429 计费求和断言；
+  2. 在 build-host 构建机实跑四段 e2e 并归档通过标记（含 `RESILIENCE_E2E_PASS` 与各段编号），补 429 计费求和断言；
   3. 更新/加注上一轮 `docs/test-report.md` 与 `semaphore-shrink-caveat.txt` 的过时结论；
   4. 明确排除项：XHTTP UDP/mux（既有 No-Go，已复现基线一致）、性能结论（仍缺 Linux 同机 before/after）。
 

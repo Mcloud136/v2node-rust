@@ -21,7 +21,7 @@
 - 静态检查：`bash -n tests/e2e_resilience.sh` 通过；`e2e_origin.py`、`vless_ws_probe.py` 通过 Python AST 解析。
 - 脱敏函数实测（用脚本内同一组 sed 表达式跑样本）：UUID、`x-v2node-batch-id:`、`token=...`、URL 均被替换；**带引号的 JSON（`"ApiKey":"..."`）与 `key = value`（等号前有空格）不被替换**（见 §3 发现 M-2）。
 - 版本/标签/提交：`Cargo.toml` 仍 `0.2.3-rc1`；HEAD 仍 `c5925a4`；无新 tag、无新提交。
-- 本轮 `docs/test-evidence/final/` 只有 Windows 质量门禁、targeted 单测和 redact 自测；**没有** `e2e_resilience.sh` 在 sops 的运行记录。
+- 本轮 `docs/test-evidence/final/` 只有 Windows 质量门禁、targeted 单测和 redact 自测；**没有** `e2e_resilience.sh` 在 build-host 的运行记录。
 
 ## 1. counters 冲洗（state.rs / node.rs）—— 闭环
 
@@ -65,7 +65,7 @@
 **其它**
 - `e2e_origin.py --host`（66-72）实现正确，DNS 段用 lo 别名绑定；其余阶段默认 `127.0.0.1` 不变。
 - 端口 20021/18091 仍固定（M-8）。
-- 第二轮报告 §七 的三条“必须先修”（DNS 夹具、fail 泄漏 UUID、非 root 假 PASS）在本轮脚本中均已对应修复；但**脚本尚未在 sops 实跑**（M-1）。
+- 第二轮报告 §七 的三条“必须先修”（DNS 夹具、fail 泄漏 UUID、非 root 假 PASS）在本轮脚本中均已对应修复；但**脚本尚未在 build-host 实跑**（M-1）。
 
 ## 3. vless debug 日志与文档
 
@@ -82,7 +82,7 @@
 
 ### Minor（本轮相关）
 
-- **M-1 固定版 e2e 未在 sops 实跑**：`docs/test-evidence/final/` 无 `e2e_resilience.sh` 运行产物；上一轮报告 §七 要求“修复并重跑后才能给 DNS 竞速 e2e 结论”。静态审计表明脚本行为正确（dns=pass 或诚实 PASS_WITH_SKIP），但 **`dns=pass` 目前没有证据**。建议在 sops 上以 root 跑一次并归档通过标记（若因解析顺序输出 PASS_WITH_SKIP，按“诚实 skip”记录，不得计为 DNS 竞速通过）。
+- **M-1 固定版 e2e 未在 build-host 实跑**：`docs/test-evidence/final/` 无 `e2e_resilience.sh` 运行产物；上一轮报告 §七 要求“修复并重跑后才能给 DNS 竞速 e2e 结论”。静态审计表明脚本行为正确（dns=pass 或诚实 PASS_WITH_SKIP），但 **`dns=pass` 目前没有证据**。建议在 build-host 上以 root 跑一次并归档通过标记（若因解析顺序输出 PASS_WITH_SKIP，按“诚实 skip”记录，不得计为 DNS 竞速通过）。
 - **M-2 脱敏不覆盖带引号 JSON 与空格等号**：`tests/e2e_resilience.sh:46` 的正则要求 key 后紧跟 `=`/`:`，实测 `{"ApiKey":"sekret"}`、`"token": "x"`、`api_key = abc` 不会被替换（`redact-selftest.txt` 只覆盖了 `token=` 形式）。当前 `fail()` 只转储 node.log/mock.out，实际不含此类格式，故暂无泄漏；建议把正则改为 `"?[[:space:]]*[=:][[:space:]]*"?` 形式并给 selftest 增加引号样本。
 - **M-3 DNS 缓存命中仍未证明**：第二次 probe 只断言成功（362-367），未区分“命中缓存”与“重新解析”。建议复用上一轮的“缓存命中=第二次耗时显著更小/日志计数”断言。
 - **M-4 getent 与节点 getaddrinfo 顺序可能不一致**：预检用 `getent ahostsv4`，节点用 glibc `getaddrinfo`；若两者排序不同，探针可能因“可用地址先连上”而 `elapsed<250ms` → **失败（false FAIL）**，不会 false PASS（安全方向）。建议失败时同时输出 `getent` 结果与节点 `tcp connect attempt` 序列便于诊断。
@@ -110,11 +110,11 @@
 
 - **产品代码：可接受。** counters 冲洗的并发与计费语义正确（swap 互斥、无重复、未知 uuid 不建批、deadline 后仍入队/spool），stop 顺序符合要求；vless 日志为 debug、无敏感字段；207 passed / 0 failed / 1 ignored 本机复跑通过；默认值/版本/协议未变。
 - **验收脚本：静态可接受。** DNS 夹具、双黑洞路径、解析顺序预检、行为断言、PASS/SKIP 语义、cleanup 与 429 计费断言均正确；不再存在“DNS 未验证却裸 PASS”或“DNS 确定性失败”的问题。
-- **唯一待办（验收动作，不是代码缺陷）：** 在 sops 上实跑一次 `tests/e2e_resilience.sh` 并归档输出。预期为 `RESILIENCE_E2E_PASS dns=pass`（Happy Eyeballs 分级被日志与 ≥250ms 证明），或 `RESILIENCE_E2E_PASS_WITH_SKIP dns=skip reason=...`（属任务允许的诚实 skip，但不得计为 DNS 竞速通过）。在完成该次运行前，DNS 竞速 e2e 的结论应写作“已实现、待执行”，不能写作“已通过”。
+- **唯一待办（验收动作，不是代码缺陷）：** 在 build-host 上实跑一次 `tests/e2e_resilience.sh` 并归档输出。预期为 `RESILIENCE_E2E_PASS dns=pass`（Happy Eyeballs 分级被日志与 ≥250ms 证明），或 `RESILIENCE_E2E_PASS_WITH_SKIP dns=skip reason=...`（属任务允许的诚实 skip，但不得计为 DNS 竞速通过）。在完成该次运行前，DNS 竞速 e2e 的结论应写作“已实现、待执行”，不能写作“已通过”。
 
 ## 7. 残余风险
 
-1. 固定版 `e2e_resilience.sh` 尚未在 sops 执行（M-1）；`dns=pass` 无证据。
+1. 固定版 `e2e_resilience.sh` 尚未在 build-host 执行（M-1）；`dns=pass` 无证据。
 2. 脱敏正则对引号 JSON / 空格等号形式不覆盖（M-2）；当前转储来源暂无此类格式，属防御性缺口。
 3. DNS 第二次 probe 未证明缓存命中（M-3）；getent 与 getaddrinfo 顺序差异可能导致 false FAIL（M-4）。
 4. 被 abort 的 poll 若停在 `apply_users` 中间，被移除用户的残留计数可能无处归属（既有行为，非新增；flush 对未知 uuid 有意丢弃）。
