@@ -1,0 +1,15 @@
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+== observe_after_90s
+2026-12-06T09:07:42Z
+active
+== established_listener
+17
+== established_total
+56
+== resource
+  PID %CPU   RSS     ELAPSED COMMAND
+  811  2.5 11084       01:59 v2node-rust
+== errors_since_start
+OBSERVE_DONE

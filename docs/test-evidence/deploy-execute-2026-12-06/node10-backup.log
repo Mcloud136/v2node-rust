@@ -1,0 +1,12 @@
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+BACKUP_DIR=/var/backups/v2node-rust/20261206T085841Z
+8254feb7140e1255e10b02f86c945465717e9a675a39b9f98157fe7519f31542  config.json
+cabfea2a0138f920f42d9172d1cfb397b936e3b2317258c5b9662bf8e4c8de0f  gen_x25519
+b84f2738892720d53feff522c2faee114cd5180da309e6d9eb7948db1c636f45  manifest.txt
+79181c0d8778bacf5838821e43127431f062079884afd2ce80ca11fc91ddd996  v2node-rust
+45369dd88bd5eef9fb4445baf4cabaa946fb026ba70c931ea282431a13d9b4fb  v2node-rust.service
+f45ba0abb704ff4f1442d9623b1978c72723d3fb622572b43ae27dad26ea55e3  vless_probe
+23cf3c2d16d24de6c79326db2bc3eb780a2cc25ca40b50f944514b8f406d1923  xhttp_gateway
+45896f5045e0cad7f77be4739c193e12d3f74477fe1b911ab9a407e8eaf38a59  xhttp-gateway.service

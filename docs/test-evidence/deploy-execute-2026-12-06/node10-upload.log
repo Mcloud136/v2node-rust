@@ -1,0 +1,8 @@
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+REMOTE_TAR_SHA=98aa7b39124aa5beaa894c3a1540be882f8ad18977b3402a4c0457b80c026e07
+PKG_VERSION=v2node-rust 0.2.5
+PKG_SHA=30935e5ece2dc8eb2b6530202238bf77ebb26c9ea97289992b6fddb3f627a4aa
+pkg/v2node-rust: ELF 64-bit LSB shared object, x86-64, version 1 (SYSV), dynamically linked, stripped
+	statically linked

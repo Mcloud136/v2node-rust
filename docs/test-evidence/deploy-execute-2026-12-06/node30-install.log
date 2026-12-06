@@ -1,0 +1,16 @@
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+[0;33m警告：[0m/usr/local/v2node/v2node-rust 已存在，将覆盖安装（旧二进制会备份为 .old-*）
+停止现有 v2node-rust ...
+[0;32m保留现有配置：[0m/etc/v2node-rust/config.json
+[0;32mv2node-rust 已启动[0m
+[0;32mxhttp-gateway 已启动[0m
+------------------------------------------
+v2node-rust 安装完成：[0;32mv2node-rust 0.2.5[0m (local)
+管理命令：v2node-rust
+  配置：/etc/v2node-rust/config.json
+  服务：v2node-rust
+  管理脚本：/usr/bin/v2node-rust
+  gateway：/usr/local/v2node/xhttp_gateway + xhttp-gateway.service（配置 /etc/xray 证书与 marker）
+------------------------------------------

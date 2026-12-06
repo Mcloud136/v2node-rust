@@ -1,0 +1,91 @@
+== binary
+version=v2node-rust 0.2.5
+sha256=30935e5ece2dc8eb2b6530202238bf77ebb26c9ea97289992b6fddb3f627a4aa
+file=ELF 64-bit LSB shared object, x86-64, version 1 (SYSV), dynamically linked, stripped
+binary_mode=755 binary_size=11880728 binary_mtime=2026-12-06 17:05:43.438200958 +0800
+== service
+MainPID=811
+NRestarts=0
+ExecMainStartTimestamp=Sun 2026-12-06 17:05:44 CST
+LimitCORE=0
+WorkingDirectory=/usr/local/v2node
+User=root
+ActiveState=active
+SubState=running
+FragmentPath=/etc/systemd/system/v2node-rust.service
+is_active=active
+is_enabled=enabled
+execstart={ path=/usr/local/v2node/v2node-rust ; argv[]=/usr/local/v2node/v2node-rust --config /etc/v2node-rust/config.json ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }
+== gateway
+MainPID=862
+ExecMainStartTimestamp=Sun 2026-12-06 17:05:48 CST
+ActiveState=active
+SubState=running
+gateway_active=active
+gateway_enabled=enabled
+gateway_sha=15bba17a5c95dba7989a59faf847f51e499de20a325796749c1f22c8bd03b9d5
+== journal_since_deploy
+journal_lines=16
+warn_count=2
+error_count=0
+panic_count=0
+reload_rejected=0
+drain_timeout=1
+pending_spool=1
+panel_fail=0
+tls_error=0
+listener_errors=0
+last_warning_ts=Dec 06 17:05:43
+last_error_ts=
+listener_tls=
+bridge_listener_lines=1
+runtime_users=294
+runtime_started_ts=Dec 06 17:05:45
+spool_loaded_line=traffic spool loaded batches=1 bytes=440670
+== config
+config_mode=600 config_owner=root config_group=root config_mtime=2026-11-30 17:47:17.590114348 +0800
+config_sha256=933b38c2947bde06f255a5678b4d87d993dbe0a0f075a28b647382e9da5643f7
+RelayBufferSize=<default:32768>
+WsMaxHeaderBytes=<default:8192>
+WsMaxMessageBytes=<default:1048576>
+MaxConnections=2048
+TlsSessionResumption=<default:False>
+PushIdempotency=True
+DrainTimeoutSecs=<default:10>
+AUD028_RelayBufferSize=OK
+AUD028_WsMaxHeaderBytes=OK
+AUD028_WsMaxMessageBytes=OK
+AUD028_MaxConnections=OK
+spool_status=absent
+local_tls_settings=-
+== backup
+backup_exists=yes
+backup_file=config.json
+backup_file=gen_x25519
+backup_file=manifest.txt
+backup_file=SHA256SUMS
+backup_file=v2node-rust
+backup_file=v2node-rust.service
+backup_file=vless_probe
+backup_file=xhttp_gateway
+backup_file=xhttp-gateway.service
+backup_binary_sha=79181c0d8778bacf5838821e43127431f062079884afd2ce80ca11fc91ddd996
+backup_config_present=yes
+backup_unit_present=yes
+backup_manifest_present=yes
+backup_dir_mtime=2026-12-06 17:04:29.211921530 +0800
+== tmp
+tmp_check_done
+== connections_and_stability
+listener_socket_count=1
+sample=1 total_estab=38 listener_estab=12 errors_total=0 listener_sockets=1
+sample=2 total_estab=41 listener_estab=13 errors_total=0 listener_sockets=1
+sample=3 total_estab=46 listener_estab=15 errors_total=0 listener_sockets=1
+sample=4 total_estab=64 listener_estab=23 errors_total=0 listener_sockets=1
+sample=5 total_estab=44 listener_estab=14 errors_total=0 listener_sockets=1
+sample=6 total_estab=55 listener_estab=18 errors_total=0 listener_sockets=1
+== resources
+svc_cpu=4.2 svc_mem=1.2 svc_rss_kb=13068 svc_elapsed=26:57
+mem_total_mb=987 mem_available_mb=548
+loadavg=2.38 2.49 2.28
+root_fs_avail=16G root_fs_use=33%

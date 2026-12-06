@@ -1,0 +1,20 @@
+BACKUP_DIR=/var/backups/v2node-rust/20261206T085841Z
+total 24116
+-rw-r--r-- 1 root root      644 Dec  6 17:00 SHA256SUMS
+-rw------- 1 root root      390 Nov 30 17:45 config.json
+-rwxr-xr-x 1 root root   475936 Dec  4 05:18 gen_x25519
+-rw-r--r-- 1 root root     1781 Dec  6 17:00 manifest.txt
+-rwxr-xr-x 1 root root 11839688 Dec  4 05:18 v2node-rust
+-rw------- 1 root root      408 Nov 11 03:28 v2node-rust.service
+-rwxr-xr-x 1 root root  5698952 Dec  4 05:18 vless_probe
+-rw-r--r-- 1 root root      424 Dec  2 05:36 xhttp-gateway.service
+-rwxr-xr-x 1 root root  6650728 Dec  4 05:18 xhttp_gateway
+BACKUP_SHA256SUMS=
+af319e8a2a3bca73c9fa32b77003af17bdeb4ac57dd9dd9904d00acf23694a3f  config.json
+cabfea2a0138f920f42d9172d1cfb397b936e3b2317258c5b9662bf8e4c8de0f  gen_x25519
+5823c1bba57d484cac6d919b81a0df4ffccb3377821df6ea4c31524fd1499777  manifest.txt
+79181c0d8778bacf5838821e43127431f062079884afd2ce80ca11fc91ddd996  v2node-rust
+4f785c58e35aa2499854a76430f9c98f0be2c817b971b7512d6ebdaddd21e8d3  v2node-rust.service
+f45ba0abb704ff4f1442d9623b1978c72723d3fb622572b43ae27dad26ea55e3  vless_probe
+45896f5045e0cad7f77be4739c193e12d3f74477fe1b911ab9a407e8eaf38a59  xhttp-gateway.service
+23cf3c2d16d24de6c79326db2bc3eb780a2cc25ca40b50f944514b8f406d1923  xhttp_gateway

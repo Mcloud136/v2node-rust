@@ -1,0 +1,10 @@
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+file-5.35
+	statically linked
+  LOAD           0x0000000000000000 0x0000000000000000 0x0000000000000000
+  LOAD           0x0000000000076000 0x0000000000076000 0x0000000000076000
+  LOAD           0x00000000008d1000 0x00000000008d1000 0x00000000008d1000
+  LOAD           0x0000000000b03688 0x0000000000b03688 0x0000000000b03688
+v2node-rust 0.2.5

@@ -1,0 +1,38 @@
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+== version
+v2node-rust 0.2.5
+== binary_sha
+30935e5ece2dc8eb2b6530202238bf77ebb26c9ea97289992b6fddb3f627a4aa  /usr/local/v2node/v2node-rust
+== service
+active
+enabled
+MainPID=1465721
+LimitCORE=0
+ActiveState=active
+SubState=running
+{ path=/usr/local/v2node/v2node-rust ; argv[]=/usr/local/v2node/v2node-rust --config /etc/v2node-rust/config.json ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }
+== gateway
+active
+enabled
+== established_listener
+17
+== established_total
+52
+== resource
+    PID %CPU   RSS     ELAPSED COMMAND
+1465721  2.4 10764       00:20 v2node-rust
+== journal_scan
+JOURNAL_SCAN_DONE
+== recent
+Dec 06 17:09:14 node-10-host v2node-rust[1438913]: 2026-12-06T09:09:14.594676Z  INFO v2node_rust::node: node runtime stopped node_id=10
+Dec 06 17:09:14 node-10-host systemd[1]: v2node-rust.service: Succeeded.
+Dec 06 17:09:14 node-10-host systemd[1]: Stopped v2node-rust Service.
+Dec 06 17:09:16 node-10-host systemd[1]: Started v2node-rust Service.
+Dec 06 17:09:16 node-10-host v2node-rust[1465721]: 2026-12-06T09:09:16.516571Z  INFO v2node_rust: v2node-rust starting config=/etc/v2node-rust/config.json nodes=1
+Dec 06 17:09:16 node-10-host v2node-rust[1465721]: 2026-12-06T09:09:16.907805Z  INFO v2node_rust::node: VLESS encryption enabled mode=native
+Dec 06 17:09:16 node-10-host v2node-rust[1465721]: 2026-12-06T09:09:16.908906Z  INFO v2node_rust::bridge: XHTTP bridge listener started addr=<ip>:22010
+Dec 06 17:09:16 node-10-host v2node-rust[1465721]: 2026-12-06T09:09:16.909380Z  INFO v2node_rust::node: connection buffer capacity estimate node_id=10 max_connections=2048 relay_buffer_kib=32 per_connection_kib=128 worst_case_buffer_mib=256
+Dec 06 17:09:16 node-10-host v2node-rust[1465721]: 2026-12-06T09:09:16.909860Z  INFO v2node_rust::node: traffic spool loaded batches=1 bytes=3299304
+Dec 06 17:09:16 node-10-host v2node-rust[1465721]: 2026-12-06T09:09:16.913548Z  INFO v2node_rust::node: node runtime started node_id=10 users=294

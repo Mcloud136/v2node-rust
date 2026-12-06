@@ -1,0 +1,17 @@
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+== Node-10
+v2node-rust 0.2.5
+30935e5ece2dc8eb2b6530202238bf77ebb26c9ea97289992b6fddb3f627a4aa
+active
+enabled
+0
+gateway_active=active
+gateway_sha=15bba17a5c95dba7989a59faf847f51e499de20a325796749c1f22c8bd03b9d5
+config_current_sha=8254feb7140e1255e10b02f86c945465717e9a675a39b9f98157fe7519f31542
+config_backup_sha=8254feb7140e1255e10b02f86c945465717e9a675a39b9f98157fe7519f31542
+listener=17
+total=53
+ 0.9 13872       16:38
+errors=0

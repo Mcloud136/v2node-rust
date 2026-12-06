@@ -1,0 +1,97 @@
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+== hostname
+ubuntu
+== kernel
+7.0.0-38-generic
+== uptime
+16:43:27 up 44 days,  7:48,  1 user,  load average: 0.35, 0.27, 0.17
+== service
+MainPID=55621
+ExecMainStartTimestamp=Fri 2026-12-04 05:25:42 CST
+LimitCORE=0
+WorkingDirectory=/usr/local/v2node
+User=root
+ActiveState=active
+SubState=running
+FragmentPath=/etc/systemd/system/v2node-rust.service
+== enabled
+enabled
+== execstart_redacted
+{ path=/usr/local/v2node/v2node-rust ; argv[]=/usr/local/v2node/v2node-rust --config /etc/v2node-rust/config.json ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }
+binary_path=/usr/local/v2node/v2node-rust
+binary_version=v2node-rust 0.2.4
+binary_sha256=79181c0d8778bacf5838821e43127431f062079884afd2ce80ca11fc91ddd996
+binary_owner=root group=root mode=755 size=11839688 mtime=2026-12-04 05:25:42.737785559 +0800
+env_names=
+config_path=/etc/v2node-rust/config.json
+config_readable=yes
+RelayBufferSize=<default:32768>
+WsMaxHeaderBytes=<default:8192>
+WsMaxMessageBytes=<default:1048576>
+MaxConnections=4096
+TlsSessionResumption=<default:False>
+PushIdempotency=True
+DrainTimeoutSecs=<default:10>
+TrafficSpoolPath=configured
+AUD028_RelayBufferSize=OK
+AUD028_WsMaxHeaderBytes=OK
+AUD028_WsMaxMessageBytes=OK
+AUD028_MaxConnections=OK
+node_count=1
+node[0]=tls:0 network: tls_settings:no cert_mode:-
+cert_modes=N/A
+listener_established=0
+spool_status=configured_but_missing
+spool_parent_exists=yes
+spool_parent_mode=0o700 spool_parent_writable=yes
+== config_meta
+config_mode=600 config_owner=root config_group=root
+log_level=info
+log_output=stdout
+== disk
+root_fs_total=40G used=6.2G avail=31G use=17%
+var_fs_total=40G used=6.2G avail=31G use=17%
+== logs_10m
+journal_lines_10m=1
+warnings_10m=0
+errors_10m=0
+push_fail_10m=0
+last_error_ts=
+last_push_fail_ts=
+== backups
+backups_exists=yes
+backups_writable=yes
+backups_fs_avail=31G use=17%
+latest_backups=20261130-082023,20261130-175139,20261130-191350
+latest_backup_mtime=2026-11-30 19:13:50.277972999 +0800
+== resources
+nproc=2
+mem_total_mb=1963 mem_available_mb=1457
+loadavg=0.35 0.27 0.17
+svc_cpu=0.2 svc_mem=0.9 svc_rss_kb=19084
+== runtime_state
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+main_pid_present=yes
+restarts=0
+boot_log_lines=1
+listener_start_lines=0
+listener_tls=
+listener_path_present=no
+runtime_users=
+last_listener_ts=
+last_runtime_started_ts=
+listener_socket_count=1
+listener_established_actual=6
+tls_cert_log_lines_boot=0
+tls_reloaded_lines_boot=0
+panel_config_applied_lines_boot=0
+last_config_applied_ts=
+panel_fail_lines_boot=0
+last_panel_fail_ts=
+startup_errors_boot=0
+spool_path_has_extension=yes
+spool_path_parent_mode=0o700

@@ -1,0 +1,6 @@
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+{ path=/usr/local/v2node/v2node-rust ; argv[]=/usr/local/v2node/v2node-rust --config /etc/v2node-rust/config.json ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }
+0
+-rwxr-xr-x 1 root root 11839688 Dec  4 05:25 /usr/local/v2node/v2node-rust.old-20261206-171322

@@ -1,0 +1,21 @@
+== date_utc
+2026-12-06T08:59:57Z
+== version
+v2node-rust 0.2.4
+== binary_sha
+79181c0d8778bacf5838821e43127431f062079884afd2ce80ca11fc91ddd996  /usr/local/v2node/v2node-rust
+== service
+active
+enabled
+LimitCORE=0
+== established
+61
+== listener_ports
+LISTEN 0      128        <ip>:22010      <ip>:*    users:(("v2node-rust",pid=1072536,fd=11))
+LISTEN 0      128        <ip>:10001      <ip>:*    users:(("xhttp_gateway",pid=1072539,fd=9))
+== disk
+/dev/vda2        15G  3.8G   11G  28% /
+== gateway
+enabled
+active
+gateway_binary=yes

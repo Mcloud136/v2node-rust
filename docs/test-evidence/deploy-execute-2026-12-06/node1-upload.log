@@ -1,0 +1,10 @@
+REMOTE_TAR_SHA=98aa7b39124aa5beaa894c3a1540be882f8ad18977b3402a4c0457b80c026e07
+PKG_VERSION=v2node-rust 0.2.5
+PKG_SHA=30935e5ece2dc8eb2b6530202238bf77ebb26c9ea97289992b6fddb3f627a4aa
+pkg/v2node-rust: ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV), static-pie linked, stripped
+total 24136
+-rw-r--r-- 1 root root     1816 Dec  6 14:58 config.example.json
+-rwxr-xr-x 1 root root   471752 Dec  6 14:58 gen_x25519
+-rwxr-xr-x 1 root root 11880728 Dec  6 14:58 v2node-rust
+-rwxr-xr-x 1 root root  5698872 Dec  6 14:58 vless_probe
+-rwxr-xr-x 1 root root  6650648 Dec  6 14:58 xhttp_gateway

@@ -1,0 +1,16 @@
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+== NODE30
+v2node-rust 0.2.5
+30935e5ece2dc8eb2b6530202238bf77ebb26c9ea97289992b6fddb3f627a4aa  /usr/local/v2node/v2node-rust
+active
+enabled
+LimitCORE=0
+active
+== established
+8
+34
+MainPID=49703
+ActiveState=active
+SubState=running

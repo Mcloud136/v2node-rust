@@ -1,0 +1,91 @@
+== hostname
+node-3-host
+== kernel
+4.19.0-21-amd64
+== uptime
+16:43:02 up 150 days,  5:07,  0 users,  load average: 0.80, 1.10, 1.05
+== service
+MainPID=7796
+ExecMainStartTimestamp=Fri 2026-12-04 05:19:24 CST
+LimitCORE=0
+WorkingDirectory=/usr/local/v2node
+User=root
+ActiveState=active
+SubState=running
+FragmentPath=/etc/systemd/system/v2node-rust.service
+== enabled
+enabled
+== execstart_redacted
+{ path=/usr/local/v2node/v2node-rust ; argv[]=/usr/local/v2node/v2node-rust --config /etc/v2node-rust/config.json ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }
+binary_path=/usr/local/v2node/v2node-rust
+binary_version=v2node-rust 0.2.4
+binary_sha256=79181c0d8778bacf5838821e43127431f062079884afd2ce80ca11fc91ddd996
+binary_owner=root group=root mode=755 size=11839688 mtime=2026-12-04 05:19:24.731789860 +0800
+env_names=
+config_path=/etc/v2node-rust/config.json
+config_readable=yes
+RelayBufferSize=<default:32768>
+WsMaxHeaderBytes=<default:8192>
+WsMaxMessageBytes=<default:1048576>
+MaxConnections=2048
+TlsSessionResumption=<default:False>
+PushIdempotency=True
+DrainTimeoutSecs=<default:10>
+TrafficSpoolPath=configured
+AUD028_RelayBufferSize=OK
+AUD028_WsMaxHeaderBytes=OK
+AUD028_WsMaxMessageBytes=OK
+AUD028_MaxConnections=OK
+node_count=1
+node[0]=tls:0 network: tls_settings:no cert_mode:-
+cert_modes=N/A
+listener_established=0
+spool_status=configured_but_missing
+spool_parent_exists=yes
+spool_parent_mode=0o700 spool_parent_writable=yes
+== config_meta
+config_mode=600 config_owner=root config_group=root
+log_level=info
+log_output=stdout
+== disk
+root_fs_total=24G used=7.2G avail=16G use=32%
+var_fs_total=24G used=7.2G avail=16G use=32%
+== logs_10m
+journal_lines_10m=2
+warnings_10m=0
+errors_10m=0
+push_fail_10m=0
+last_error_ts=
+last_push_fail_ts=
+== backups
+backups_exists=yes
+backups_writable=yes
+backups_fs_avail=16G use=32%
+latest_backups=20261130-081853,20261130-174715,20261130-185559
+latest_backup_mtime=2026-11-30 18:55:59.404761841 +0800
+== resources
+nproc=1
+mem_total_mb=987 mem_available_mb=533
+loadavg=0.80 1.10 1.05
+svc_cpu=1.3 svc_mem=2.0 svc_rss_kb=20860
+== runtime_state
+main_pid_present=yes
+restarts=0
+boot_log_lines=2
+listener_start_lines=0
+listener_tls=
+listener_path_present=no
+runtime_users=
+last_listener_ts=
+last_runtime_started_ts=
+listener_socket_count=1
+listener_established_actual=12
+tls_cert_log_lines_boot=0
+tls_reloaded_lines_boot=0
+panel_config_applied_lines_boot=0
+last_config_applied_ts=
+panel_fail_lines_boot=0
+last_panel_fail_ts=
+startup_errors_boot=0
+spool_path_has_extension=yes
+spool_path_parent_mode=0o700

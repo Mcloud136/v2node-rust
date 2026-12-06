@@ -1,0 +1,42 @@
+== version
+v2node-rust 0.2.5
+== binary_sha
+30935e5ece2dc8eb2b6530202238bf77ebb26c9ea97289992b6fddb3f627a4aa  /usr/local/v2node/v2node-rust
+== service
+active
+enabled
+MainPID=1106000
+LimitCORE=0
+ActiveState=active
+SubState=running
+{ path=/usr/local/v2node/v2node-rust ; argv[]=/usr/local/v2node/v2node-rust --config /etc/v2node-rust/config.json ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }
+== gateway
+active
+enabled
+== established_listener
+15
+== established_total
+47
+== resource
+    PID %CPU   RSS     ELAPSED COMMAND
+1106000  3.0 11424       00:21 v2node-rust
+== journal_scan
+Dec 06 17:01:55 ubuntu v2node-rust[1106000]: 2026-12-06T09:01:55.963381Z  INFO v2node_rust::bridge: XHTTP bridge listener started addr=<ip>:22010
+Dec 06 17:01:55 ubuntu v2node-rust[1106000]: 2026-12-06T09:01:55.964741Z  INFO v2node_rust::node: traffic spool loaded batches=1 bytes=328263
+JOURNAL_SCAN_DONE
+== recent
+Dec 06 17:01:42 ubuntu v2node-rust[1072536]: 2026-12-06T09:01:42.392812Z  INFO v2node_rust: shutdown signal received
+Dec 06 17:01:52 ubuntu v2node-rust[1072536]: 2026-12-06T09:01:52.401352Z  WARN v2node_rust::node: graceful drain timed out; forcing in-flight sessions closed node_id=1 timeout_secs=10
+Dec 06 17:01:52 ubuntu v2node-rust[1072536]: 2026-12-06T09:01:52.419958Z  INFO v2node_rust::node: flushed residual traffic counters on shutdown node_id=1 users=7 bytes=328263
+Dec 06 17:01:52 ubuntu v2node-rust[1072536]: 2026-12-06T09:01:52.428811Z  WARN v2node_rust::node: traffic pending remains after drain; spooled for next start node_id=1 bytes=328263
+Dec 06 17:01:52 ubuntu v2node-rust[1072536]: 2026-12-06T09:01:52.462613Z  INFO v2node_rust::node: node runtime stopped node_id=1
+Dec 06 17:01:52 ubuntu systemd[1]: v2node-rust.service: Deactivated successfully.
+Dec 06 17:01:52 ubuntu systemd[1]: Stopped v2node-rust.service - v2node-rust Service.
+Dec 06 17:01:52 ubuntu systemd[1]: v2node-rust.service: Consumed 23min 49.605s CPU time, 59.8M memory peak, 15.5M memory swap peak.
+Dec 06 17:01:55 ubuntu systemd[1]: Started v2node-rust.service - v2node-rust Service.
+Dec 06 17:01:55 ubuntu v2node-rust[1106000]: 2026-12-06T09:01:55.205224Z  INFO v2node_rust: v2node-rust starting config=/etc/v2node-rust/config.json nodes=1
+Dec 06 17:01:55 ubuntu v2node-rust[1106000]: 2026-12-06T09:01:55.962774Z  INFO v2node_rust::node: VLESS encryption enabled mode=native
+Dec 06 17:01:55 ubuntu v2node-rust[1106000]: 2026-12-06T09:01:55.963381Z  INFO v2node_rust::bridge: XHTTP bridge listener started addr=<ip>:22010
+Dec 06 17:01:55 ubuntu v2node-rust[1106000]: 2026-12-06T09:01:55.963555Z  INFO v2node_rust::node: connection buffer capacity estimate node_id=1 max_connections=1024 relay_buffer_kib=32 per_connection_kib=128 worst_case_buffer_mib=128
+Dec 06 17:01:55 ubuntu v2node-rust[1106000]: 2026-12-06T09:01:55.964741Z  INFO v2node_rust::node: traffic spool loaded batches=1 bytes=328263
+Dec 06 17:01:55 ubuntu v2node-rust[1106000]: 2026-12-06T09:01:55.965842Z  INFO v2node_rust::node: node runtime started node_id=1 users=294

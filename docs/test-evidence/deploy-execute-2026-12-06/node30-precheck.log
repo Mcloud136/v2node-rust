@@ -1,0 +1,23 @@
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+== date_utc
+2026-12-06T09:11:41Z
+== version
+v2node-rust 0.2.4
+== binary_sha
+79181c0d8778bacf5838821e43127431f062079884afd2ce80ca11fc91ddd996  /usr/local/v2node/v2node-rust
+== service
+active
+enabled
+LimitCORE=0
+== established_listener
+6
+== established_total
+27
+== disk
+/dev/vda2        40G  6.2G   31G  17% /
+== gateway
+enabled
+active
+gateway_binary=yes

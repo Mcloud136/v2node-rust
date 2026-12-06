@@ -1,0 +1,35 @@
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+== gateway
+enabled
+active
+15bba17a5c95dba7989a59faf847f51e499de20a325796749c1f22c8bd03b9d5  /usr/local/v2node/xhttp_gateway
+18393bd83514b35261435001e60b3a0221895256eb3a2937231d3dbd5d5b4ab6  /usr/local/v2node/gen_x25519
+7a6515b12d12e1e8bb0983fb5b9b65e9ccc8df7385d684eb480409d6f7a52ffd  /usr/local/v2node/vless_probe
+== backup
+total 24116
+-rw-r--r-- 1 root root      644 Dec  6 17:12 SHA256SUMS
+-rw------- 1 root root      391 Nov 30 17:51 config.json
+-rwxr-xr-x 1 root root   475936 Dec  4 05:25 gen_x25519
+-rw-r--r-- 1 root root     1782 Dec  6 17:12 manifest.txt
+-rwxr-xr-x 1 root root 11839688 Dec  4 05:25 v2node-rust
+-rw------- 1 root root      408 Nov 11 03:36 v2node-rust.service
+-rwxr-xr-x 1 root root  5698952 Dec  4 05:25 vless_probe
+-rw-r--r-- 1 root root      424 Dec  2 05:39 xhttp-gateway.service
+-rwxr-xr-x 1 root root  6650728 Dec  4 05:25 xhttp_gateway
+== journal_scan
+JOURNAL_SCAN_DONE
+== recent
+Dec 06 17:13:21 ubuntu systemd[1]: Stopping v2node-rust.service - v2node-rust Service...
+Dec 06 17:13:22 ubuntu v2node-rust[55621]: 2026-12-06T09:13:22.238448Z  INFO v2node_rust::node: flushed residual traffic counters on shutdown node_id=30 users=6 bytes=377121
+Dec 06 17:13:22 ubuntu v2node-rust[55621]: 2026-12-06T09:13:22.442410Z  INFO v2node_rust::node: node runtime stopped node_id=30
+Dec 06 17:13:22 ubuntu systemd[1]: v2node-rust.service: Deactivated successfully.
+Dec 06 17:13:22 ubuntu systemd[1]: Stopped v2node-rust.service - v2node-rust Service.
+Dec 06 17:13:22 ubuntu systemd[1]: v2node-rust.service: Consumed 9min 48.046s CPU time, 27.7M memory peak, 0B memory swap peak.
+Dec 06 17:13:22 ubuntu systemd[1]: Started v2node-rust.service - v2node-rust Service.
+Dec 06 17:13:22 ubuntu v2node-rust[49703]: 2026-12-06T09:13:22.963890Z  INFO v2node_rust: v2node-rust starting config=/etc/v2node-rust/config.json nodes=1
+Dec 06 17:13:24 ubuntu v2node-rust[49703]: 2026-12-06T09:13:24.315296Z  INFO v2node_rust::node: VLESS encryption enabled mode=native
+Dec 06 17:13:24 ubuntu v2node-rust[49703]: 2026-12-06T09:13:24.315796Z  INFO v2node_rust::bridge: XHTTP bridge listener started addr=<ip>:22010
+Dec 06 17:13:24 ubuntu v2node-rust[49703]: 2026-12-06T09:13:24.315815Z  INFO v2node_rust::node: connection buffer capacity estimate node_id=30 max_connections=4096 relay_buffer_kib=32 per_connection_kib=128 worst_case_buffer_mib=512
+Dec 06 17:13:24 ubuntu v2node-rust[49703]: 2026-12-06T09:13:24.315861Z  INFO v2node_rust::node: node runtime started node_id=30 users=294

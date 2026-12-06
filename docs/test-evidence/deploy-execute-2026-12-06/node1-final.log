@@ -1,0 +1,14 @@
+== Node-1
+v2node-rust 0.2.5
+30935e5ece2dc8eb2b6530202238bf77ebb26c9ea97289992b6fddb3f627a4aa
+active
+enabled
+0
+gateway_active=active
+gateway_sha=15bba17a5c95dba7989a59faf847f51e499de20a325796749c1f22c8bd03b9d5
+config_current_sha=af319e8a2a3bca73c9fa32b77003af17bdeb4ac57dd9dd9904d00acf23694a3f
+config_backup_sha=af319e8a2a3bca73c9fa32b77003af17bdeb4ac57dd9dd9904d00acf23694a3f
+listener=16
+total=53
+ 0.8 13728       23:30
+errors=0

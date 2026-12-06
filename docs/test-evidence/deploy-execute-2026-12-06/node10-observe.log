@@ -1,0 +1,18 @@
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+== observe_after_90s
+2026-12-06T09:11:20Z
+active
+== established_listener
+25
+== established_total
+77
+== resource
+    PID %CPU   RSS     ELAPSED COMMAND
+1465721  1.0 11764       02:04 v2node-rust
+== errors_since_start
+== spool
+Dec 06 17:09:14 node-10-host v2node-rust[1438913]: 2026-12-06T09:09:14.593750Z  WARN v2node_rust::node: traffic pending remains after drain; spooled for next start node_id=10 bytes=3299304
+Dec 06 17:09:16 node-10-host v2node-rust[1465721]: 2026-12-06T09:09:16.909860Z  INFO v2node_rust::node: traffic spool loaded batches=1 bytes=3299304
+OBSERVE_DONE

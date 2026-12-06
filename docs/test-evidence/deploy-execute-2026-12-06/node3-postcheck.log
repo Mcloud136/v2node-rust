@@ -1,0 +1,40 @@
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+== version
+v2node-rust 0.2.5
+== binary_sha
+30935e5ece2dc8eb2b6530202238bf77ebb26c9ea97289992b6fddb3f627a4aa  /usr/local/v2node/v2node-rust
+== service
+active
+enabled
+MainPID=811
+LimitCORE=0
+ActiveState=active
+SubState=running
+{ path=/usr/local/v2node/v2node-rust ; argv[]=/usr/local/v2node/v2node-rust --config /etc/v2node-rust/config.json ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }
+== gateway
+active
+enabled
+== established_listener
+13
+== established_total
+39
+== resource
+  PID %CPU   RSS     ELAPSED COMMAND
+  811  4.6  9884       00:19 v2node-rust
+== journal_scan
+JOURNAL_SCAN_DONE
+== recent
+Dec 06 17:05:43 node-3-host v2node-rust[7796]: 2026-12-06T09:05:43.233188Z  INFO v2node_rust::node: flushed residual traffic counters on shutdown node_id=3 users=7 bytes=440670
+Dec 06 17:05:43 node-3-host v2node-rust[7796]: 2026-12-06T09:05:43.266035Z  WARN v2node_rust::node: traffic pending remains after drain; spooled for next start node_id=3 bytes=440670
+Dec 06 17:05:43 node-3-host v2node-rust[7796]: 2026-12-06T09:05:43.266970Z  INFO v2node_rust::node: node runtime stopped node_id=3
+Dec 06 17:05:43 node-3-host systemd[1]: v2node-rust.service: Succeeded.
+Dec 06 17:05:43 node-3-host systemd[1]: Stopped v2node-rust Service.
+Dec 06 17:05:44 node-3-host systemd[1]: Started v2node-rust Service.
+Dec 06 17:05:44 node-3-host v2node-rust[811]: 2026-12-06T09:05:44.306170Z  INFO v2node_rust: v2node-rust starting config=/etc/v2node-rust/config.json nodes=1
+Dec 06 17:05:45 node-3-host v2node-rust[811]: 2026-12-06T09:05:45.717583Z  INFO v2node_rust::node: VLESS encryption enabled mode=native
+Dec 06 17:05:45 node-3-host v2node-rust[811]: 2026-12-06T09:05:45.717778Z  INFO v2node_rust::bridge: XHTTP bridge listener started addr=<ip>:22010
+Dec 06 17:05:45 node-3-host v2node-rust[811]: 2026-12-06T09:05:45.717797Z  INFO v2node_rust::node: connection buffer capacity estimate node_id=3 max_connections=2048 relay_buffer_kib=32 per_connection_kib=128 worst_case_buffer_mib=256
+Dec 06 17:05:45 node-3-host v2node-rust[811]: 2026-12-06T09:05:45.717902Z  INFO v2node_rust::node: traffic spool loaded batches=1 bytes=440670
+Dec 06 17:05:45 node-3-host v2node-rust[811]: 2026-12-06T09:05:45.717936Z  INFO v2node_rust::node: node runtime started node_id=3 users=294
