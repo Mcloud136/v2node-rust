@@ -263,9 +263,11 @@ impl TlsManager {
             .iter()
             .map(|value| value.as_bytes().to_vec())
             .collect();
-        // Reuse the per-node session store across rebuilds.
-        config.session_storage = self.session_storage.clone();
         if runtime.tls_session_resumption {
+            // Reuse the per-node session store across rebuilds. It backs
+            // TLS1.2 session-id resumption, while the ticketer below covers
+            // TLS1.3 tickets.
+            config.session_storage = self.session_storage.clone();
             // Per-node keys: clients cache tickets by SNI, and each node has its
             // own server_name, so a shared key would add no hit rate. The
             // ticketer is cached so node-config reloads do not invalidate
@@ -279,6 +281,11 @@ impl TlsManager {
             config.ticketer = cached
                 .clone()
                 .ok_or_else(|| anyhow!("TLS session ticketer is unavailable"))?;
+        } else {
+            // Disable both resumption mechanisms: TLS1.3 tickets stay at the
+            // default (disabled) ticketer, and TLS1.2 session-id caching is
+            // replaced with a no-op store.
+            config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
         }
         Ok(Arc::new(config))
     }
@@ -484,8 +491,31 @@ mod tests {
         let config = manager.build_server_config(&runtime).unwrap();
         assert!(
             !config.ticketer.enabled(),
-            "default config must not issue session tickets"
+            "default config must not issue TLS1.3 session tickets"
         );
+        assert!(
+            !config.session_storage.can_cache(),
+            "default config must not cache TLS1.2 session ids"
+        );
+    }
+
+    #[test]
+    fn session_resumption_switch_controls_tls12_session_storage() {
+        let mut runtime = runtime();
+        let manager = TlsManager::new();
+
+        let disabled = manager.build_server_config(&runtime).unwrap();
+        assert!(!disabled.session_storage.can_cache());
+        assert!(!disabled.session_storage.put(b"k".to_vec(), b"v".to_vec()));
+        assert!(disabled.session_storage.get(b"k").is_none());
+
+        runtime.tls_session_resumption = true;
+        let enabled = manager.build_server_config(&runtime).unwrap();
+        assert!(enabled.session_storage.can_cache());
+        assert!(enabled.session_storage.put(b"k".to_vec(), b"v".to_vec()));
+        assert_eq!(enabled.session_storage.get(b"k"), Some(b"v".to_vec()));
+        assert_eq!(enabled.session_storage.take(b"k"), Some(b"v".to_vec()));
+        assert!(enabled.session_storage.get(b"k").is_none());
     }
 
     #[test]
@@ -496,6 +526,10 @@ mod tests {
         let config = manager.build_server_config(&runtime).unwrap();
         assert!(config.ticketer.enabled());
         assert!(config.ticketer.lifetime() > 0);
+        assert!(
+            config.session_storage.can_cache(),
+            "enabled resumption must keep the TLS1.2 session-id store"
+        );
 
         let plain = b"session-value-stand-in";
         let ticket = config.ticketer.encrypt(plain).expect("ticket issued");

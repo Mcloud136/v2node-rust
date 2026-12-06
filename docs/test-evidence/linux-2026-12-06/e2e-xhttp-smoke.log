@@ -1,0 +1,9 @@
+##### MODE=packet-up
+XHTTP_LOOPBACK_SMOKE_PASS mode=packet-up udp=skipped dir=/tmp/v2node-xhttp-loopback.vPC9P9
+EXIT=0
+##### MODE=stream-up
+XHTTP_LOOPBACK_SMOKE_PASS mode=stream-up udp=skipped dir=/tmp/v2node-xhttp-loopback.LwSdzL
+EXIT=0
+##### MODE=stream-one
+XHTTP_LOOPBACK_SMOKE_PASS mode=stream-one udp=skipped dir=/tmp/v2node-xhttp-loopback.05eWkb
+EXIT=0

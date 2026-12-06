@@ -2,6 +2,51 @@
 
 > 版本策略：功能/优化发布使用正式语义版本号；`-rc` 仅用于漏洞/缺陷修复的候选版本。
 
+## v0.2.5 - 2026-12-06
+
+审计修复版本。汇总 2026-12-06 全量性能审计复核后采纳的 10 项修复；其中 AUD-001（认证失败/握手错误路径仍排空 10 s）与 AUD-002（>4000 活跃用户时固定 8 批上报上限）是 v0.2.4 引入的 P1 副作用。版本号按正式 semver 推进为 `0.2.5`。
+
+### 修复
+
+- AUD-001：认证失败/握手超时等错误路径不再等待完整 `DrainTimeoutSecs`，最多 250 ms 尝试关闭后立即取消 pump；正常 WS 半关闭排空语义保持不变。
+- AUD-002：删除每轮固定 8 批上限，健康面板按 deadline 排空全部 due 批；遇到首个 429/连接失败或 5xx/unknown 立即结束本轮，避免大 backlog 下放大面板故障。
+- AUD-003：目标 DNS 解析增加进程级 64 并发信号量，许可随 `spawn_blocking` 任务持有到 `getaddrinfo` 返回，唯一域名风暴不再耗尽 blocking 池。
+- AUD-006：`X-Forwarded-For` 告警接入 `LogLimiter`（5 s 窗口），限速但保留首条并统计被抑制数量。
+- AUD-007：spool 快照序列化/写盘移到 blocking 池；`spool_dirty` 仅在写盘成功后清除，失败可重试；配置 spool 时发送前校验 generation ack，写盘失败不发送。
+- AUD-019：加密泵 flush 阈值调整为 `capacity + 64`，16 KiB 明文（两个 8 KiB 帧）一次写出，协议字节不变。
+- AUD-024：证书每分钟 `fs::read` + X.509 解析移到 `spawn_blocking`，周期、错误处理与取消语义保持。
+- AUD-026：面板 429/5xx 重试前消费响应体，恢复 HTTP/1.1 连接复用；HTTP/2 仍未启用。
+- AUD-028：配置校验增加上界（见下）；超界配置将被拒绝。
+- AUD-018（方案 A）：`TlsSessionResumption` 现在是恢复总开关——`true` 同时启用 TLS1.3 ticket 与 TLS1.2 session-id 缓存，`false` 同时关闭两者。
+
+### 升级说明（重要）
+
+- **`TlsSessionResumption=false` 的语义已变化**：v0.2.4 中 false 只关闭 TLS1.3 ticket，TLS1.2 session-id 恢复仍开启；v0.2.5 中 false 会同时关闭 TLS1.3 ticket 与 TLS1.2 session-id 恢复。需要会话恢复的节点请显式设为 `true`。
+- `cert_mode=none`（由 Cloudflare 等上游终止 TLS）**不受影响**。
+- `cert_mode=file/self/remote/dns/http` 等由本进程终止 TLS 的节点，默认配置下 TLS1.2 客户端将每次完整握手，握手 CPU/延迟会上升；不会导致连接失败。TLS1.3 0-RTT 也随 ticket 一起关闭，客户端会回退到完整握手。
+- 该开关是“开关”而非“吊销”：运行中从 false 切到 true 后，之前缓存的会话/票据可能重新可用；如需强制失效请重启进程。
+
+### 配置上界（AUD-028，2026-12-06 产品确认）
+
+| 字段 | 上界 |
+|---|---:|
+| `Runtime.RelayBufferSize` | 1 MiB（1048576） |
+| `Runtime.WsMaxHeaderBytes` | 64 KiB（65536） |
+| `Runtime.WsMaxMessageBytes` | 16 MiB（16777216） |
+| `Runtime.MaxConnections` | 1,000,000（`0` 仍为不限制） |
+
+超界配置在启动或热更新时会被拒绝；升级前请核对现网配置。
+
+### 暂缓项
+
+- AUD-005（WS 消息默认值）、AUD-016（出站 keepalive 默认值）、AUD-021（网关 SIGTERM 排空 H2）、AUD-025（有界日志通道）、AUD-030（fat LTO/target-cpu 实验）按 2026-12-06 决策**暂缓**，未包含在本版本。
+
+### 验证
+
+- Windows 质量门禁：**220 passed / 0 failed / 1 ignored**；Linux（sops 构建机）：**222 passed / 0 failed / 1 ignored**（+2 个 `cfg(unix)` 测试）。
+- e2e **14/14** 通过；T1（AUD-001）、T2（AUD-002 健康 + 全 429）、T3（AUD-003）、AUD-018 TLS1.2/1.3 复用、AUD-024 strace、AUD-019 L2 A/B 均有 Linux 证据。
+- 证据：[最终验收报告](docs/test-evidence/final-acceptance-2026-12-06.md)、[Linux 最终验收](docs/test-evidence/linux-final-2026-12-06.md)。
+
 ## v0.2.4 - 2026-12-04
 
 服务端热路径优化的正式版本。版本号从 `0.2.3-rc1` 推进为 `0.2.4`；按版本策略，功能/优化版本直接使用正式版本号，`-rc` 仅用于漏洞/缺陷修复候选。现有 `v0.2.3` Release 与标签保持不变。

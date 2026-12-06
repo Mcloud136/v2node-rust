@@ -109,6 +109,9 @@ pub struct RuntimeConfig {
     pub tls_min_version: String,
     pub tls_max_version: String,
     pub tls_alpn: Vec<String>,
+    /// When true, enable both TLS 1.3 session tickets and the TLS 1.2
+    /// session-id cache so reconnects can resume. When false, both mechanisms
+    /// are disabled for nodes that terminate TLS themselves.
     pub tls_session_resumption: bool,
     pub cert_reload_interval_secs: u64,
     /// TCP keepalive idle time for accepted connections; 0 disables it.
@@ -189,6 +192,13 @@ impl Default for AcmeConfig {
     }
 }
 
+/// Upper bounds keep a single typo from turning into an OOM or absurd
+/// per-connection allocation. Values were confirmed by product on 2026-12-06.
+const MAX_RELAY_BUFFER_BYTES: usize = 1024 * 1024;
+const MAX_WS_HEADER_BYTES: usize = 64 * 1024;
+const MAX_WS_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_CONNECTIONS_LIMIT: usize = 1_000_000;
+
 impl AppConfig {
     pub fn validate(&self) -> Result<()> {
         if self.nodes.is_empty() {
@@ -224,11 +234,23 @@ impl AppConfig {
         if rt.relay_buffer_size < 1024 {
             bail!("Runtime.RelayBufferSize must be >= 1024");
         }
+        if rt.relay_buffer_size > MAX_RELAY_BUFFER_BYTES {
+            bail!("Runtime.RelayBufferSize must be <= {MAX_RELAY_BUFFER_BYTES}");
+        }
         if rt.ws_max_header_bytes < 1024 {
             bail!("Runtime.WsMaxHeaderBytes must be >= 1024");
         }
+        if rt.ws_max_header_bytes > MAX_WS_HEADER_BYTES {
+            bail!("Runtime.WsMaxHeaderBytes must be <= {MAX_WS_HEADER_BYTES}");
+        }
         if rt.ws_max_message_bytes < 1024 {
             bail!("Runtime.WsMaxMessageBytes must be >= 1024");
+        }
+        if rt.ws_max_message_bytes > MAX_WS_MESSAGE_BYTES {
+            bail!("Runtime.WsMaxMessageBytes must be <= {MAX_WS_MESSAGE_BYTES}");
+        }
+        if rt.max_connections > MAX_CONNECTIONS_LIMIT {
+            bail!("Runtime.MaxConnections must be <= {MAX_CONNECTIONS_LIMIT} (0 means unlimited)");
         }
         if rt.tls_min_version != "1.2" && rt.tls_min_version != "1.3" {
             bail!("Runtime.TlsMinVersion must be 1.2 or 1.3");
@@ -416,6 +438,33 @@ mod tests {
         assert!(config.validate().is_ok());
         config.runtime.listen_backlog = 65536;
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn runtime_buffer_and_connection_upper_bounds_are_enforced() {
+        let mut config = minimal_config();
+        config.runtime.relay_buffer_size = MAX_RELAY_BUFFER_BYTES + 1;
+        assert!(config.validate().is_err());
+        config.runtime.relay_buffer_size = MAX_RELAY_BUFFER_BYTES;
+        assert!(config.validate().is_ok());
+
+        config.runtime.ws_max_header_bytes = MAX_WS_HEADER_BYTES + 1;
+        assert!(config.validate().is_err());
+        config.runtime.ws_max_header_bytes = MAX_WS_HEADER_BYTES;
+        assert!(config.validate().is_ok());
+
+        config.runtime.ws_max_message_bytes = MAX_WS_MESSAGE_BYTES + 1;
+        assert!(config.validate().is_err());
+        config.runtime.ws_max_message_bytes = MAX_WS_MESSAGE_BYTES;
+        assert!(config.validate().is_ok());
+
+        config.runtime.max_connections = MAX_CONNECTIONS_LIMIT + 1;
+        assert!(config.validate().is_err());
+        config.runtime.max_connections = MAX_CONNECTIONS_LIMIT;
+        assert!(config.validate().is_ok());
+        // 0 keeps its documented "unlimited" meaning.
+        config.runtime.max_connections = 0;
+        assert!(config.validate().is_ok());
     }
 
     #[test]

@@ -1,0 +1,42 @@
+AUD024_BASELINE_TIDS=34
+strace: Process 1743492 attached with 34 threads
+strace: Process 1743527 detached
+strace: Process 1743532 detached
+strace: Process 1743526 detached
+strace: Process 1743525 detached
+strace: Process 1743523 detached
+strace: Process 1743522 detached
+strace: Process 1743521 detached
+strace: Process 1743519 detached
+strace: Process 1743518 detached
+strace: Process 1743517 detached
+strace: Process 1743516 detached
+strace: Process 1743515 detached
+strace: Process 1743514 detached
+strace: Process 1743513 detached
+strace: Process 1743512 detached
+strace: Process 1743511 detached
+strace: Process 1743510 detached
+strace: Process 1743509 detached
+strace: Process 1743508 detached
+strace: Process 1743507 detached
+strace: Process 1743506 detached
+strace: Process 1743505 detached
+strace: Process 1743504 detached
+strace: Process 1743503 detached
+strace: Process 1743502 detached
+strace: Process 1743501 detached
+strace: Process 1743500 detached
+strace: Process 1743499 detached
+strace: Process 1743498 detached
+strace: Process 1743497 detached
+strace: Process 1743496 detached
+strace: Process 1743495 detached
+strace: Process 1743494 detached
+strace: Process 1743492 detached
+AUD024_CERT_TIDS=1743532 
+AUD024_CERT_OPENS=24
+AUD024_EARLY_THREADS=34 (main+workers expected 33): min_start=70233583
+AUD024_CERT_TID=1743532 start_delta_ticks=7 class=startup-worker
+AUD024_CLASSIFICATION=worker
+HARNESS_EXIT=3

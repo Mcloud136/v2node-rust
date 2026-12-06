@@ -639,7 +639,13 @@ impl PanelClient {
                     let retryable = response.status().is_server_error()
                         || response.status() == StatusCode::TOO_MANY_REQUESTS;
                     if retryable && attempt < self.retry_count {
-                        last_error = Some(anyhow!("panel returned {}", response.status()));
+                        // Consume the error body before dropping the response;
+                        // otherwise hyper cannot reuse the connection and the
+                        // retry pays for a new TCP+TLS handshake. Capture the
+                        // status first because `bytes()` consumes `response`.
+                        let status = response.status();
+                        let _ = response.bytes().await;
+                        last_error = Some(anyhow!("panel returned {status}"));
                     } else {
                         return Ok(response);
                     }
@@ -1208,6 +1214,80 @@ mod tests {
         assert!(
             headers.contains("x-v2node-batch-id: batch-aggregate-1"),
             "batch id header must be forwarded: {headers}"
+        );
+    }
+
+    #[tokio::test]
+    async fn retry_consumes_error_body_and_reuses_the_connection() {
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let connections = Arc::new(AtomicUsize::new(0));
+        let requests = Arc::new(AtomicUsize::new(0));
+        let server_connections = connections.clone();
+        let server_requests = requests.clone();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let Ok(accepted) =
+                    tokio::time::timeout(Duration::from_secs(2), listener.accept()).await
+                else {
+                    break;
+                };
+                let (mut socket, _) = accepted.unwrap();
+                server_connections.fetch_add(1, AtomicOrdering::SeqCst);
+                loop {
+                    let Ok(_request) = tokio::time::timeout(
+                        Duration::from_millis(500),
+                        read_http_request(&mut socket),
+                    )
+                    .await
+                    else {
+                        break;
+                    };
+                    let attempt = server_requests.fetch_add(1, AtomicOrdering::SeqCst);
+                    if attempt == 0 {
+                        socket
+                            .write_all(
+                                b"HTTP/1.1 429 Too Many Requests\r\n\
+                                  content-length: 5\r\n\r\nretry",
+                            )
+                            .await
+                            .unwrap();
+                    } else {
+                        socket
+                            .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+                            .await
+                            .unwrap();
+                        return;
+                    }
+                }
+            }
+        });
+
+        let runtime = RuntimeConfig {
+            panel_retry_backoff_ms: 0,
+            ..RuntimeConfig::default()
+        };
+        let node = NodeConfig {
+            api_host: format!("http://{addr}"),
+            node_id: 1,
+            api_key: "test".to_owned(),
+            timeout: 5,
+            retry_count: Some(1),
+        };
+        let client = PanelClient::new(&node, &runtime).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), client.report_alive(&HashMap::new()))
+            .await
+            .expect("retry must finish")
+            .expect("panel must return 204 after the retry");
+        server.await.unwrap();
+        assert_eq!(requests.load(AtomicOrdering::SeqCst), 2);
+        assert_eq!(
+            connections.load(AtomicOrdering::SeqCst),
+            1,
+            "consuming the 429 body must keep the connection reusable"
         );
     }
 

@@ -1,0 +1,6 @@
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.26s
+
+real	0m0.350s
+user	0m0.000s
+sys	0m0.000s
+CLIPPY_EXIT=0

@@ -1,0 +1,125 @@
+### ROUND 1
+## BASELINE
+C0e / L2 component benchmark - DuplexStream, no network IO
+payload=1 MiB  duplex_cap=65536B  rounds=5  concurrency=8
+------------------------------------------------------------------------------------
+W7  handshake median              1360.5 us
+W9  1 MiB single session            3.62 ms      276.6 MiB/s
+------------------------------------------------------------------------------------
+W10 worker scaling (8 concurrent x 1 MiB, median of 5)
+   1 workers     26.94 ms     296.9 MiB/s  speedup  1.00x
+   2 workers     13.05 ms     613.2 MiB/s  speedup  2.07x
+   4 workers      7.10 ms    1127.5 MiB/s  speedup  3.80x
+   8 workers      2.71 ms    2952.7 MiB/s  speedup  9.94x
+## PATCHED
+C0e / L2 component benchmark - DuplexStream, no network IO
+payload=1 MiB  duplex_cap=65536B  rounds=5  concurrency=8
+------------------------------------------------------------------------------------
+W7  handshake median               796.3 us
+W9  1 MiB single session            2.87 ms      348.5 MiB/s
+------------------------------------------------------------------------------------
+W10 worker scaling (8 concurrent x 1 MiB, median of 5)
+   1 workers     23.50 ms     340.4 MiB/s  speedup  1.00x
+   2 workers     14.93 ms     535.8 MiB/s  speedup  1.57x
+   4 workers      6.58 ms    1216.6 MiB/s  speedup  3.57x
+   8 workers      3.26 ms    2450.5 MiB/s  speedup  7.20x
+### ROUND 2
+## BASELINE
+C0e / L2 component benchmark - DuplexStream, no network IO
+payload=1 MiB  duplex_cap=65536B  rounds=5  concurrency=8
+------------------------------------------------------------------------------------
+W7  handshake median               881.6 us
+W9  1 MiB single session            2.23 ms      449.2 MiB/s
+------------------------------------------------------------------------------------
+W10 worker scaling (8 concurrent x 1 MiB, median of 5)
+   1 workers     31.63 ms     252.9 MiB/s  speedup  1.00x
+   2 workers     13.24 ms     604.0 MiB/s  speedup  2.39x
+   4 workers      6.67 ms    1200.0 MiB/s  speedup  4.74x
+   8 workers      3.28 ms    2442.0 MiB/s  speedup  9.65x
+## PATCHED
+C0e / L2 component benchmark - DuplexStream, no network IO
+payload=1 MiB  duplex_cap=65536B  rounds=5  concurrency=8
+------------------------------------------------------------------------------------
+W7  handshake median              1008.7 us
+W9  1 MiB single session            3.16 ms      316.7 MiB/s
+------------------------------------------------------------------------------------
+W10 worker scaling (8 concurrent x 1 MiB, median of 5)
+   1 workers     25.61 ms     312.4 MiB/s  speedup  1.00x
+   2 workers     17.95 ms     445.6 MiB/s  speedup  1.43x
+   4 workers      7.42 ms    1078.3 MiB/s  speedup  3.45x
+   8 workers      3.99 ms    2005.8 MiB/s  speedup  6.42x
+### ROUND 3
+## BASELINE
+C0e / L2 component benchmark - DuplexStream, no network IO
+payload=1 MiB  duplex_cap=65536B  rounds=5  concurrency=8
+------------------------------------------------------------------------------------
+W7  handshake median               830.3 us
+W9  1 MiB single session            3.10 ms      323.1 MiB/s
+------------------------------------------------------------------------------------
+W10 worker scaling (8 concurrent x 1 MiB, median of 5)
+   1 workers     25.82 ms     309.9 MiB/s  speedup  1.00x
+   2 workers     15.12 ms     529.0 MiB/s  speedup  1.71x
+   4 workers      7.03 ms    1137.3 MiB/s  speedup  3.67x
+   8 workers      3.10 ms    2579.7 MiB/s  speedup  8.33x
+## PATCHED
+C0e / L2 component benchmark - DuplexStream, no network IO
+payload=1 MiB  duplex_cap=65536B  rounds=5  concurrency=8
+------------------------------------------------------------------------------------
+W7  handshake median              1231.2 us
+W9  1 MiB single session            3.61 ms      277.1 MiB/s
+------------------------------------------------------------------------------------
+W10 worker scaling (8 concurrent x 1 MiB, median of 5)
+   1 workers     26.84 ms     298.1 MiB/s  speedup  1.00x
+   2 workers     12.81 ms     624.3 MiB/s  speedup  2.09x
+   4 workers      7.35 ms    1088.0 MiB/s  speedup  3.65x
+   8 workers      2.50 ms    3194.5 MiB/s  speedup 10.72x
+### ROUND 4
+## BASELINE
+C0e / L2 component benchmark - DuplexStream, no network IO
+payload=1 MiB  duplex_cap=65536B  rounds=5  concurrency=8
+------------------------------------------------------------------------------------
+W7  handshake median              1250.3 us
+W9  1 MiB single session            3.27 ms      306.2 MiB/s
+------------------------------------------------------------------------------------
+W10 worker scaling (8 concurrent x 1 MiB, median of 5)
+   1 workers     27.63 ms     289.5 MiB/s  speedup  1.00x
+   2 workers     13.45 ms     594.7 MiB/s  speedup  2.05x
+   4 workers      7.61 ms    1051.6 MiB/s  speedup  3.63x
+   8 workers      4.33 ms    1849.5 MiB/s  speedup  6.39x
+## PATCHED
+C0e / L2 component benchmark - DuplexStream, no network IO
+payload=1 MiB  duplex_cap=65536B  rounds=5  concurrency=8
+------------------------------------------------------------------------------------
+W7  handshake median              1235.8 us
+W9  1 MiB single session            3.52 ms      284.2 MiB/s
+------------------------------------------------------------------------------------
+W10 worker scaling (8 concurrent x 1 MiB, median of 5)
+   1 workers     27.85 ms     287.2 MiB/s  speedup  1.00x
+   2 workers     16.80 ms     476.2 MiB/s  speedup  1.66x
+   4 workers      6.69 ms    1196.3 MiB/s  speedup  4.16x
+   8 workers      3.18 ms    2512.8 MiB/s  speedup  8.75x
+### ROUND 5
+## BASELINE
+C0e / L2 component benchmark - DuplexStream, no network IO
+payload=1 MiB  duplex_cap=65536B  rounds=5  concurrency=8
+------------------------------------------------------------------------------------
+W7  handshake median               868.5 us
+W9  1 MiB single session            2.86 ms      350.2 MiB/s
+------------------------------------------------------------------------------------
+W10 worker scaling (8 concurrent x 1 MiB, median of 5)
+   1 workers     25.87 ms     309.3 MiB/s  speedup  1.00x
+   2 workers     14.21 ms     563.0 MiB/s  speedup  1.82x
+   4 workers      8.01 ms     998.8 MiB/s  speedup  3.23x
+   8 workers      2.54 ms    3144.3 MiB/s  speedup 10.17x
+## PATCHED
+C0e / L2 component benchmark - DuplexStream, no network IO
+payload=1 MiB  duplex_cap=65536B  rounds=5  concurrency=8
+------------------------------------------------------------------------------------
+W7  handshake median               886.5 us
+W9  1 MiB single session            2.90 ms      344.7 MiB/s
+------------------------------------------------------------------------------------
+W10 worker scaling (8 concurrent x 1 MiB, median of 5)
+   1 workers     26.03 ms     307.3 MiB/s  speedup  1.00x
+   2 workers     13.17 ms     607.5 MiB/s  speedup  1.98x
+   4 workers      7.03 ms    1138.5 MiB/s  speedup  3.70x
+   8 workers      2.67 ms    2997.1 MiB/s  speedup  9.75x

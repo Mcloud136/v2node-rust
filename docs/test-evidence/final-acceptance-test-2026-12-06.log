@@ -1,0 +1,282 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.24s
+     Running unittests src\lib.rs (target\debug\build\v2node-proto/d4661b7e3570f0fe\out\v2node_proto-d4661b7e3570f0fe.exe)
+
+running 12 tests
+test encryption::tests::raw_blake3_derive_matches_crate ... ok
+test encryption::tests::custom_padding_parses_and_returns_valid_length ... ok
+test encryption::tests::aead_roundtrip ... ok
+test encryption::tests::aead_in_place_matches_seal_open ... ok
+test encryption::tests::pump_coalesces_two_full_frames_into_one_write ... ok
+test encryption::tests::cross_version_aead_interop ... ok
+test encryption::tests::server_client_handshake_chacha_and_echo ... ok
+test encryption::tests::server_client_handshake_xorpub_and_echo ... ok
+test encryption::tests::server_client_handshake_and_echo ... ok
+test encryption::tests::server_client_handshake_random_and_echo ... ok
+test encryption::tests::large_bidirectional_echo_does_not_deadlock ... ok
+test encryption::tests::pump_drains_response_after_net_eof ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests\handshake_contract.rs (target\debug\build\v2node-proto/e6f751ee3ae828ff\out\handshake_contract-e6f751ee3ae828ff.exe)
+
+running 9 tests
+test empty_and_none_disable_encryption ... ok
+test derive_key_matches_known_answer ... ok
+test invalid_config_strings_are_rejected ... ok
+test truncated_client_hello_fails ... ok
+test mismatched_server_key_fails_handshake ... ok
+test mode_mismatch_fails_handshake ... ok
+test custom_padding_roundtrip ... ok
+test large_transfer_crosses_record_boundaries ... ok
+test three_modes_roundtrip_via_public_config_strings ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running unittests src\lib.rs (target\debug\build\v2node-rust/6053418850eabbda\out\v2node_rust-6053418850eabbda.exe)
+
+running 17 tests
+test public_ip::tests::accepts_public_addresses ... ok
+test public_ip::tests::rejects_local_and_special_addresses ... ok
+test capability::tests::host_normalization_is_strict ... ok
+test backoff::tests::accept_backoff_doubles_and_caps ... ok
+test capability::tests::strict_decoding_rejects_noncanonical_and_trailing_data ... ok
+test capability::tests::fixed_vector_round_trips_exactly ... ok
+test capability::tests::debug_output_redacts_secrets ... ok
+test capability::tests::modes_headers_and_early_data_follow_adr ... ok
+test capability::tests::optional_metrics_distinguish_legacy_and_valid_token_requests ... ok
+test capability::tests::validation_enforces_time_binding_and_replay ... ok
+test capability::tests::nonce_remains_replay_protected_through_inclusive_time_boundary ... ok
+test capability::tests::metrics_count_fixed_results_and_survive_validator_inheritance ... ok
+test capability::tests::current_and_previous_keys_support_rotation ... ok
+test capability::tests::full_nonce_table_fails_closed_and_expired_entries_are_cleaned ... ok
+test capability::tests::nonce_consumption_is_atomic_under_concurrency ... ok
+test net::tests::tcp_keepalive_is_enabled_on_accepted_stream ... ok
+test backoff::tests::log_limiter_emits_once_per_window_with_count ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+     Running unittests src\bin\gen_x25519.rs (target\debug\build\v2node-rust/ceba4a4e7bb4861a\out\gen_x25519-ceba4a4e7bb4861a.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (target\debug\build\v2node-rust/790057ffe599a30f\out\v2node_rust-790057ffe599a30f.exe)
+
+running 175 tests
+test bridge::tests::rejects_non_public_client_ips ... ok
+test acme::tests::missing_certificate_needs_renewal ... ok
+test acme::tests::truncate_handles_multibyte_text ... ok
+test limits::tests::expand_takes_effect_immediately ... ok
+test limits::tests::admits_up_to_max_and_releases ... ok
+test limits::tests::zero_means_unlimited ... ok
+test limits::tests::shrink_is_immediate_and_converges_to_the_new_cap ... ok
+test config::tests::runtime_buffer_and_connection_upper_bounds_are_enforced ... ok
+test config::tests::resilience_defaults_are_enabled_and_configurable ... ok
+test config::tests::listen_backlog_defaults_and_validates ... ok
+test buffers::tests::pooled_buffers_are_reused_with_the_requested_size ... ok
+test listener::tests::host_validation_matches_xray ... ok
+test listener::tests::early_data_decodes_base64url ... ok
+test bridge::tests::reads_proxy_v2_ipv6 ... ok
+test bridge::tests::rejects_invalid_proxy_signature ... ok
+test bridge::tests::rejects_local_proxy_command ... ok
+test bridge::tests::reads_proxy_v2_ipv4_and_preserves_payload ... ok
+test bridge::tests::hot_update_swaps_config_without_rebinding ... ok
+test config::tests::watcher_snapshot_reports_unreadable_without_updating ... ok
+test config::tests::stat_fingerprint_detects_changes ... ok
+test config::tests::watcher_snapshot_skips_unchanged_file ... ok
+test listener::tests::xff_uses_the_trusted_header_value ... ok
+test listener::tests::xff_uses_first_ip_only_when_trusted_header_present ... ok
+test node::tests::apply_outcome_reports_whether_to_stop_the_pass ... ok
+test acme::tests::cloned_manager_shares_renew_lock ... ok
+test node::tests::connection_estimate_uses_relay_buffer ... ok
+test acme::tests::cloudflare_requires_credentials ... ok
+test node::tests::chunking_splits_by_user_limit ... ok
+test listener::tests::oversized_websocket_headers_are_rejected ... ok
+test listener::tests::websocket_client_close_converges_without_waiting_for_drain ... ok
+test listener::tests::websocket_client_close_keeps_last_upload ... ok
+test listener::tests::wrong_path_and_host_are_rejected ... ok
+test listener::tests::node_shutdown_closes_inflight_connections ... ok
+test listener::tests::shared_connection_limit_spans_listeners ... ok
+test listener::tests::xhttp_bridge_accepts_tcp_rejects_udp_and_unknown_uuid ... ok
+test listener::tests::capability_full_nonce_table_fails_closed ... ok
+test listener::tests::capability_owner_node_id_allows_child_listener ... ok
+test listener::tests::capability_invalid_update_keeps_previous_listener ... ok
+test node::tests::merge_aggregates_duplicate_uids_instead_of_dropping_bytes ... ok
+test listener::tests::connection_limit_rejects_extra_connections ... ok
+test node::tests::merge_collapses_adjacent_not_sent_only ... ok
+test listener::tests::websocket_vless_tcp_and_early_data ... ok
+test node::tests::merge_respects_user_limit ... ok
+test node::tests::merge_saturates_duplicate_uid_totals ... ok
+test node::tests::merge_limits_by_unique_users_not_raw_entries ... ok
+test node::tests::outcome_429_returns_to_not_sent_with_backoff ... ok
+test node::tests::permanent_failure_drops_batch ... ok
+test node::tests::removed_user_traffic_is_returned ... ok
+test node::tests::retry_backoff_grows_and_caps ... ok
+test node::tests::requeued_sending_without_idempotency_is_not_replayed ... ok
+test listener::tests::capability_replay_state_survives_listener_update ... ok
+test node::tests::take_next_waits_for_backoff_and_marks_sending ... ok
+test node::tests::spool_format_stays_version_compatible ... ok
+test node::tests::transport_mode_change_requires_restart ... ok
+test node::tests::unknown_batches_never_downgrade_after_429 ... ok
+test node::tests::merged_duplicate_uid_batches_send_the_summed_body ... ok
+test listener::tests::capability_optional_and_off_preserve_legacy_clients ... ok
+test node::tests::unknown_outcome_is_replayed_only_with_idempotency ... ok
+test node::tests::deliver_releases_lock_and_backs_off_on_429 ... ok
+test panel::tests::empty_array_settings_decode_as_none ... ok
+test panel::tests::interval_value_handles_int_float_string ... ok
+test panel::tests::flow_is_rejected_in_m1 ... ok
+test acme::tests::http01_server_serves_known_token ... ok
+test panel::tests::null_collection_fields_are_tolerated ... ok
+test panel::tests::panel_null_fields_are_tolerated ... ok
+test listener::tests::listener_update_swaps_config_in_place ... ok
+test listener::tests::capability_nonce_concurrency_allows_only_one_upgrade ... ok
+test panel::tests::production_like_node_is_accepted ... ok
+test listener::tests::capability_key_rotation_accepts_current_and_previous ... ok
+test panel::tests::capability_settings_parse_validate_and_redact ... ok
+test panel::tests::traffic_status_classification_matches_retry_policy ... ok
+test panel::tests::routes_are_rejected_in_m1 ... ok
+test panel::tests::user_lists_decode_from_json_and_msgpack ... ok
+test state::tests::active_online_reports_open_link_ips ... ok
+test state::tests::active_online_skips_unreported_links ... ok
+test panel::tests::xhttp_requires_bridge_and_rejects_capability ... ok
+test listener::tests::capability_rejections_share_uniform_404_body_and_headers ... ok
+test state::tests::close_user_removes_link_entry ... ok
+test state::tests::limiter_rejects_new_ip_over_device_limit ... ok
+test state::tests::link_manager_matches_active_ip_per_user ... ok
+test state::tests::rate_bucket_allows_small_bursts ... ok
+test node::tests::residual_counters_are_flushed_once_and_spooled ... ok
+test node::tests::spool_replace_is_atomic_when_the_new_snapshot_fails ... ok
+test state::tests::take_online_removes_empty_entries ... ok
+test state::tests::traffic_counters_take_all_drains_each_entry ... ok
+test panel::tests::report_traffic_aggregates_duplicate_uids_in_body ... ok
+test state::tests::user_store_diff_add_modify_remove ... ok
+test node::tests::spool_writer_is_single_flight_and_flushes_latest ... ok
+test node::tests::spool_keeps_not_sent_and_drops_stale_unknown ... ok
+test tls::tests::session_resumption_is_disabled_by_default ... ok
+test panel::tests::retry_consumes_error_body_and_reuses_the_connection ... ok
+test vless::tests::dns_cache_invalidate_drops_entry ... ok
+test vless::tests::bounded_lookup_releases_its_permit_on_success_and_error ... ok
+test vless::tests::dns_cache_is_lru_bounded ... ok
+test vless::tests::dns_cache_negative_entries_short_circuit_failures ... ok
+test vless::tests::dns_cache_rejects_and_caches_private_only_answers ... ok
+test node::tests::spool_write_failure_keeps_dirty_and_retries ... ok
+test node::tests::aborted_report_batch_replays_with_same_batch_id ... ok
+test vless::tests::interleave_prefers_first_family_and_alternates ... ok
+test tests::watch_flag_can_be_disabled ... ok
+test vless::tests::negative_cache_messages_distinguish_lookup_failure_from_private_reject ... ok
+test node::tests::spool_write_failure_blocks_the_send ... ok
+test listener::tests::capability_required_rejects_invalid_handshakes_with_404 ... ok
+test vless::tests::private_target_is_rejected_by_default ... ok
+test vless::tests::private_targets_are_classified ... ok
+test listener::tests::websocket_large_bidirectional_transfer_does_not_deadlock ... ok
+test vless::tests::successful_cached_connection_keeps_the_entry ... ok
+test vless::tests::tcp_half_close_drains_response ... ok
+test vless::tests::truncated_vless_header_fails_without_hanging ... ok
+test listener::tests::websocket_bidirectional_streaming_does_not_deadlock ... ok
+test tls::tests::session_resumption_switch_controls_tls12_session_storage ... ok
+test tls::tests::session_resumption_issues_usable_tickets_when_enabled ... ok
+test vless::tests::encrypted_tcp_half_close_drains_response ... ok
+test vless::tests::udp_relay_echo ... ok
+test vless::tests::udp_setup_failure_does_not_send_success ... ok
+test vless::tests::udp_relay_to_ipv6_target ... ok
+test vless::tests::vless_header_addons_are_rejected_in_one_read ... ok
+test xray_api::tests::add_outbound_request_encodes_loopback_bridge ... ok
+test vless::tests::udp_zero_length_datagram_is_forwarded ... ok
+test xray_api::tests::add_rule_request_encodes_user_email ... ok
+test xray_api::tests::live_xray_api_smoke ... ignored, requires a live loopback Xray API
+test xray_api::tests::add_user_request_encodes_vless_account ... ok
+test xray_api::tests::parses_vless_encryption_for_grpc_account ... ok
+test xray_api::tests::rejects_non_loopback_endpoints ... ok
+test xray_runtime::tests::encryption_string_matches_xray_format ... ok
+test xray_runtime::tests::disable_all_clears_records ... ok
+test node::tests::delivery_stops_after_first_retryable_failure_with_large_backlog ... ok
+test xray_runtime::tests::rebuilds_after_xray_restart ... ok
+test xray_runtime::tests::rebuild_removes_stale_xray_users ... ok
+test tls::tests::mismatched_certificate_and_key_are_rejected ... ok
+test xray_runtime::tests::reconcile_detects_same_count_different_set ... ok
+test xray_runtime::tests::reconcile_replays_stored_users ... ok
+test tls::tests::self_signed_certificates_are_generated_and_loaded ... ok
+test vless::tests::udp_relay_handles_max_and_varying_packet_sizes ... ok
+test tls::tests::session_resumption_does_not_affect_certificate_loading ... ok
+test xray_runtime::tests::sync_state_marks_objects ... ok
+test xray_runtime::tests::sync_adds_users_and_disables_missing ... ok
+test xray_sync::tests::activation_requires_all_three_objects ... ok
+test xray_runtime::tests::user_id_change_rebuilds_tags ... ok
+test xray_sync::tests::disable_user_removes_in_reverse_order ... ok
+test xray_sync::tests::ensure_user_compensates_on_failure ... ok
+test acme::tests::mismatched_certificate_and_key_need_renewal ... ok
+test xray_runtime::tests::restart_rebuild_uses_add_only_path ... ok
+test xray_sync::tests::error_reconcile_can_reactivate_or_disable ... ok
+test xray_sync::tests::ensure_user_orders_calls_and_is_idempotent ... ok
+test xray_sync::tests::illegal_transitions_are_rejected ... ok
+test xray_sync::tests::prepare_activate_disable_cycle ... ok
+test xray_sync::tests::tags_are_stable_and_do_not_contain_external_identity ... ok
+test acme::tests::certificate_days_left_reports_expired_and_future ... ok
+test node::tests::delivery_drains_five_thousand_users_in_one_pass ... ok
+test node::tests::tracker_drain_waits_for_sessions ... ok
+test node::tests::tracker_drain_times_out_then_force_cancel_finishes ... ok
+test vless::tests::dns_cache_caches_positive_answers_and_expires ... ok
+test xray_runtime::tests::generation_guard_discards_superseded_chunks ... ok
+test vless::tests::cancelled_dns_lookup_keeps_its_permit_until_lookup_finishes ... ok
+test xray_runtime::tests::sync_users_is_concurrently_bounded ... ok
+test xray_runtime::tests::sync_5000_users_is_bounded_and_add_only_on_restart ... ok
+test listener::tests::invalid_vless_header_releases_the_connection_before_drain_timeout ... ok
+test node::tests::delivery_deadline_bounds_hanging_panel_and_never_leaves_sending ... ok
+test vless::tests::connect_happy_fails_over_within_one_budget ... ok
+test node::tests::finish_traffic_bounds_shutdown_and_persists_unknown ... ok
+test listener::tests::xff_warning_is_rate_limited_but_first_line_is_kept ... ok
+test vless::tests::handshake_times_out_without_header ... ok
+test vless::tests::udp_downstream_write_is_bounded_when_client_stops_reading ... ok
+test vless::tests::udp_payload_read_times_out ... ok
+test vless::tests::idle_timeout_zero_keeps_idle_connection ... ok
+test listener::tests::websocket_origin_fin_does_not_truncate_client_tail ... ok
+test panel::tests::panel_request_error_does_not_expose_token ... ok
+test panel::tests::traffic_report_to_unreachable_panel_is_not_sent ... ok
+test vless::tests::tcp_relay_echo ... ok
+test vless::tests::connect_failure_invalidates_cached_domain ... ok
+test vless::tests::udp_one_way_download_does_not_trip_idle_timeout ... ok
+test vless::tests::one_way_download_does_not_trip_idle_timeout ... ok
+test listener::tests::heartbeat_closes_silent_peer ... ok
+test vless::tests::malformed_vless_requests_do_not_hang_or_panic ... ok
+
+test result: ok. 174 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 6.03s
+
+     Running unittests src\bin\vless_probe.rs (target\debug\build\v2node-rust/eeda2eeb7c401e2c\out\vless_probe-eeda2eeb7c401e2c.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\bin\xhttp_gateway.rs (target\debug\build\v2node-rust/a5a0a97122607858\out\xhttp_gateway-a5a0a97122607858.exe)
+
+running 5 tests
+test tests::reserved_markers_are_rejected ... ok
+test tests::upstream_must_be_literal_loopback ... ok
+test tests::sanitized_headers_keep_only_trusted_forwarding ... ok
+test tests::marker_rejects_empty_and_conflicting_inputs ... ok
+test tests::marker_comes_from_argument_file_or_default ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests v2node_proto
+
+running 3 tests
+test crates\v2node-proto\src\encryption.rs - encryption::derive_key_raw (line 203) ... ok
+test crates\v2node-proto\src\encryption.rs - encryption::EncryptionServer::from_decryption (line 462) ... ok
+test crates\v2node-proto\src\encryption.rs - encryption::ClientEncryptionConfig::parse (line 702) ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+all doctests ran in 0.91s; merged doctests compilation took 0.89s
+   Doc-tests v2node_rust
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+real	0m7.695s
+user	0m0.000s
+sys	0m0.000s
+TEST_EXIT=0

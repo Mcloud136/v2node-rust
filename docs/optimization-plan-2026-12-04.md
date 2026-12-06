@@ -260,6 +260,7 @@
   - `src/config.rs:146` `tls_session_resumption: false`；`src/tls.rs:259-264` 仅开启时创建 `Ticketer`；`src/tls.rs:228-229` 每次 `apply_pem` 都重建 `ServerConfig`。
   - `src/tls.rs:272-288` 证书文件变更的 `reload_if_changed` 只替换 resolver 证书，**不重建** `ServerConfig`，票证不重置；`apply_node`（节点配置变更/启动）会重建并重置票证。
 - **判定**：**部分确认**。“默认关闭”成立；“每次 reload 重置”只对 `apply_node` 成立，证书文件 reload 不会重置。XHTTP 由 Xray 终止 TLS，不受影响。
+- **口径补充（AUD-018，2026-12-06 产品确认）**：已采用方案 A——`TlsSessionResumption=true` 同时启用 TLS 1.3 ticket 与 TLS 1.2 session-id 缓存；`false` 时两者都禁用（`NoServerSessionStorage` + ticketer 默认关闭）。
 - **影响**：开启恢复后，节点配置变更会使客户端票证失效，恢复率周期性归零，握手 CPU 上升。
 - **修复设计**：在 `TlsManager` 中缓存 `Arc<dyn ProducesTickets>`（`ticketer`）与 `session_storage`，`build_server_config` 复用而非新建；默认仍关闭，是否默认开启见 §5。
 - **兼容/风险**：复用票证密钥不改变安全边界（同一进程同一节点）；若未来多租户共享 `TlsManager` 需重新评估票证隔离。

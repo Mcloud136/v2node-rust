@@ -1,0 +1,26 @@
+   Compiling serde_core v1.0.229
+   Compiling serde v1.0.229
+   Compiling chacha20 v0.10.2
+   Compiling regex-automata v0.4.18
+   Compiling v2node-rust v0.2.4 (D:\wxmuma\v2node-rust)
+   Compiling rand v0.10.3
+   Compiling tungstenite v0.30.0
+   Compiling v2node-proto v0.1.0 (D:\wxmuma\v2node-rust\crates\v2node-proto)
+   Compiling tokio-tungstenite v0.30.0
+   Compiling matchers v0.2.0
+   Compiling tracing-subscriber v0.3.23
+   Compiling serde_json v1.0.154
+   Compiling axum v0.8.9
+   Compiling uuid v1.29.2
+   Compiling serde_urlencoded v0.7.1
+   Compiling rmp-serde v1.3.1
+   Compiling reqwest v0.13.5
+   Compiling instant-acme v0.8.5
+   Compiling tonic v0.14.9
+   Compiling tonic-prost v0.14.9
+    Finished `release` profile [optimized] target(s) in 1m 19s
+
+real	1m19.739s
+user	0m0.031s
+sys	0m0.000s
+EXIT=0

@@ -1,0 +1,11 @@
+##### phase1: healthy drain (expect 10 pushes in one pass)
+T2_TRAFFIC sessions=5000 ok=5000 fail=0 echo_port=35839
+T2_PHASE1 pushes=10 body_batches_users=10 5000 spool_after=absent
+##### phase2: fail_push_429 (expect exactly 1 push in the failing pass)
+T2_TRAFFIC sessions=5000 ok=5000 fail=0 echo_port=38265
+T2_PHASE2 pushes_total=11 delta=1 spool=10:not_sent
+##### phase3: recovery (expect 10 pushes: the retained NotSent backlog)
+T2_PHASE3 pushes_total=21 delta=10 spool_after=absent
+T2_PHASE2_429_LINES=0
+T2_HARNESS_PASS
+HARNESS_EXIT=0

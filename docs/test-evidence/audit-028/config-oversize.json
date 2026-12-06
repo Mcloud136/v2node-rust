@@ -1,0 +1,14 @@
+{
+  "Log": {"Level": "info", "Output": "", "Access": "none", "Ansi": false},
+  "Nodes": [
+    {"ApiHost": "http://127.0.0.1:9", "NodeID": 1, "ApiKey": "audit-test-only", "Timeout": 1, "RetryCount": 0}
+  ],
+  "PprofPort": 0,
+  "Runtime": {
+    "ListenBacklog": 4096,
+    "RelayBufferSize": 1073741824,
+    "WsMaxHeaderBytes": 67108864,
+    "WsMaxMessageBytes": 1073741824,
+    "MaxConnections": 10000000
+  }
+}

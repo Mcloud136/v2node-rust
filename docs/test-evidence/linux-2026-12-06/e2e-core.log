@@ -1,0 +1,46 @@
+##### e2e_tls
+PROBE_OK mode=tcp port=36533 early=false bytes=4 roundtrips=1 hold_seconds=0 elapsed_ms=95
+UDP_ECHO_PORT 38217
+UDP_ECHO_RECV 7 from 127.0.0.1:47525
+PROBE_OK mode=udp port=38217 early=false bytes=7 roundtrips=1 hold_seconds=0 elapsed_ms=94
+PROBE_OK mode=tcp port=43115 early=false bytes=4 roundtrips=1 hold_seconds=0 elapsed_ms=99
+PROBE_OK mode=tcp port=44623 early=false bytes=9 roundtrips=1 hold_seconds=0 elapsed_ms=110
+PROBE_OK mode=tcp port=43069 early=false bytes=8 roundtrips=1 hold_seconds=0 elapsed_ms=115
+PROBE_OK mode=tcp port=46065 early=false bytes=6 roundtrips=1 hold_seconds=0 elapsed_ms=97
+TLS_E2E_PASS pid=1724785 requests=36
+EXIT=0
+##### e2e_limits
+PROBE_OK mode=tcp port=37743 early=false bytes=3 roundtrips=1 hold_seconds=0 elapsed_ms=4
+PROBE_OK mode=tcp port=45367 early=false bytes=131072 roundtrips=1 hold_seconds=0 elapsed_ms=1102
+PROBE_OK mode=tcp port=44251 early=false bytes=7 roundtrips=1 hold_seconds=0 elapsed_ms=4
+LIMITS_E2E_PASS pid=1725132 elapsed_ms=1102 reports=4
+EXIT=0
+##### e2e_config
+PROBE_OK mode=tcp port=42343 early=false bytes=6 roundtrips=1 hold_seconds=0 elapsed_ms=3
+PROBE_OK mode=tcp port=39535 early=false bytes=9 roundtrips=1 hold_seconds=0 elapsed_ms=3
+PROBE_OK mode=tcp port=46827 early=false bytes=13 roundtrips=1 hold_seconds=0 elapsed_ms=3
+PROBE_OK mode=tcp port=39653 early=false bytes=13 roundtrips=1 hold_seconds=0 elapsed_ms=4
+PROBE_OK mode=tcp port=44139 early=false bytes=18 roundtrips=1 hold_seconds=0 elapsed_ms=2
+PROBE_OK mode=tcp port=44555 early=false bytes=11 roundtrips=1 hold_seconds=0 elapsed_ms=4
+CONFIG_E2E_PASS pid=1725363 log2=110
+EXIT=0
+##### e2e_report
+REPORT_E2E_PASS total=36000 pushes=3 alive=7
+EXIT=0
+##### e2e_encryption
+PROBE_OK mode=tcp port=43067 early=false bytes=9 roundtrips=1 hold_seconds=0 elapsed_ms=33
+UDP_ECHO_PORT 43743
+UDP_ECHO_RECV 13 from 127.0.0.1:42815
+PROBE_OK mode=udp port=43743 early=false bytes=13 roundtrips=1 hold_seconds=0 elapsed_ms=29
+PROBE_OK mode=tcp port=33677 early=false bytes=6 roundtrips=1 hold_seconds=0 elapsed_ms=30
+UDP_ECHO_PORT 34662
+UDP_ECHO_RECV 10 from 127.0.0.1:46548
+PROBE_OK mode=udp port=34662 early=false bytes=10 roundtrips=1 hold_seconds=0 elapsed_ms=28
+PROBE_OK mode=tcp port=38729 early=false bytes=6 roundtrips=1 hold_seconds=0 elapsed_ms=31
+PROBE_OK mode=tcp port=43369 early=false bytes=100000 roundtrips=1 hold_seconds=0 elapsed_ms=72
+UDP_ECHO_PORT 59276
+UDP_ECHO_RECV 10 from 127.0.0.1:49709
+PROBE_OK mode=udp port=59276 early=false bytes=10 roundtrips=1 hold_seconds=0 elapsed_ms=29
+PROBE_OK mode=tcp port=36695 early=false bytes=5 roundtrips=1 hold_seconds=0 elapsed_ms=4
+ENC_E2E_PASS pid=1726070
+EXIT=0

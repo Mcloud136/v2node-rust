@@ -3,7 +3,7 @@ use futures::stream::{FuturesUnordered, StreamExt};
 use parking_lot::Mutex as ParkingMutex;
 use std::{
     collections::{HashMap, VecDeque},
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, SocketAddr, ToSocketAddrs},
     pin::Pin,
     sync::{
         Arc, OnceLock,
@@ -14,7 +14,8 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
-    net::{TcpStream, UdpSocket, lookup_host},
+    net::{TcpStream, UdpSocket},
+    sync::Semaphore,
     time::{sleep, timeout, timeout_at},
 };
 use tokio_util::sync::CancellationToken;
@@ -105,6 +106,14 @@ where
         let result = serve_plain(app, client_ip, context.clone(), allow_udp, report_online).await;
         let drain = Duration::from_secs(context.runtime.drain_timeout_secs.max(1));
         let mut pump = pump;
+        // Authentication/handshake failures have no tail to drain; give the
+        // pump a short Close window and abort so the connection permit is not
+        // held for the full `DrainTimeoutSecs`.
+        if result.is_err() {
+            let _ = timeout(Duration::from_millis(250), &mut pump).await;
+            pump.abort();
+            return result;
+        }
         if timeout(drain, &mut pump).await.is_err() {
             pump.abort();
         }
@@ -277,6 +286,47 @@ const DNS_NEGATIVE_TTL: Duration = Duration::from_secs(5);
 /// RFC 8305 staging delay: launch the next address candidate after 300 ms or
 /// as soon as the previous attempt fails, whichever comes first.
 const HAPPY_EYEBALLS_DELAY: Duration = Duration::from_millis(300);
+/// Cap on concurrent OS resolver threads (`getaddrinfo`). Unique-domain
+/// storms used to fill all 512 tokio blocking threads; the semaphore permit is
+/// moved into the blocking task so cancelling the caller at its deadline does
+/// not release the slot while `getaddrinfo` is still running.
+const DNS_LOOKUP_CONCURRENCY: usize = 64;
+static DNS_LOOKUPS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+
+fn dns_lookup_semaphore() -> &'static Arc<Semaphore> {
+    DNS_LOOKUPS.get_or_init(|| Arc::new(Semaphore::new(DNS_LOOKUP_CONCURRENCY)))
+}
+
+/// Resolve a domain on the blocking pool behind the shared lookup semaphore.
+async fn lookup_host_limited(domain: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+    let domain = domain.to_owned();
+    run_bounded_lookup(dns_lookup_semaphore().clone(), move || {
+        (domain.as_str(), port)
+            .to_socket_addrs()
+            .map(|addrs| addrs.collect())
+    })
+    .await
+}
+
+/// Run `work` on the blocking pool while holding one semaphore permit. The
+/// permit lives inside the blocking closure, so dropping the caller future
+/// (timeout/cancel) cannot admit a replacement resolver thread early.
+async fn run_bounded_lookup<F, T>(semaphore: Arc<Semaphore>, work: F) -> std::io::Result<T>
+where
+    F: FnOnce() -> std::io::Result<T> + Send + 'static,
+    T: Send + 'static,
+{
+    let permit = semaphore
+        .acquire_owned()
+        .await
+        .map_err(std::io::Error::other)?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    })
+    .await
+    .map_err(std::io::Error::other)?
+}
 
 /// In-process DNS cache for VLESS target lookups (P1-2).
 ///
@@ -413,7 +463,7 @@ async fn resolve_targets(
                 port,
                 allow_private,
                 deadline,
-                || lookup_host((domain.as_str(), port)),
+                || lookup_host_limited(domain.as_str(), port),
             )
             .await
         }
@@ -433,7 +483,7 @@ async fn resolve_domain_cached<F, Fut, I>(
 where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = std::io::Result<I>>,
-    I: Iterator<Item = SocketAddr>,
+    I: IntoIterator<Item = SocketAddr>,
 {
     let key = (domain.to_owned(), port);
     if ttl.is_some()
@@ -475,6 +525,7 @@ where
         }
     };
     let public: Vec<SocketAddr> = addrs
+        .into_iter()
         .filter(|target| allow_private || is_public_target(target.ip()))
         .collect();
     if let Some(ttl) = ttl {
@@ -2059,6 +2110,63 @@ mod tests {
             2,
             "expired entry must be re-resolved"
         );
+    }
+
+    #[tokio::test]
+    async fn cancelled_dns_lookup_keeps_its_permit_until_lookup_finishes() {
+        let semaphore = Arc::new(Semaphore::new(1));
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let first = tokio::spawn(run_bounded_lookup(semaphore.clone(), move || {
+            let _ = started_tx.send(());
+            let _ = release_rx.blocking_recv();
+            Ok::<u8, std::io::Error>(1)
+        }));
+        started_rx.await.unwrap();
+        first.abort();
+        let _ = first.await;
+
+        let second_semaphore = semaphore.clone();
+        let (second_started_tx, second_started_rx) = tokio::sync::oneshot::channel();
+        let mut second = tokio::spawn(async move {
+            let _ = second_started_tx.send(());
+            run_bounded_lookup(second_semaphore, || Ok::<u8, std::io::Error>(2)).await
+        });
+        // Only start measuring after the second task has actually been polled;
+        // otherwise the 100 ms timeout could expire before it tries the permit.
+        second_started_rx.await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut second)
+                .await
+                .is_err(),
+            "a cancelled lookup must keep its permit while getaddrinfo is running"
+        );
+        release_tx.send(()).unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(1), second)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(result, 2);
+        assert_eq!(semaphore.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn bounded_lookup_releases_its_permit_on_success_and_error() {
+        let semaphore = Arc::new(Semaphore::new(1));
+        let value = run_bounded_lookup(semaphore.clone(), || Ok::<u8, std::io::Error>(7))
+            .await
+            .unwrap();
+        assert_eq!(value, 7);
+        assert_eq!(semaphore.available_permits(), 1);
+
+        let error = run_bounded_lookup(semaphore.clone(), || {
+            Err::<u8, std::io::Error>(std::io::Error::other("lookup failed"))
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::Other);
+        assert_eq!(semaphore.available_permits(), 1);
     }
 
     #[tokio::test]

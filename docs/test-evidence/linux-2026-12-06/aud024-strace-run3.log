@@ -1,0 +1,45 @@
+AUD024_BASELINE_TIDS=34
+strace: Process 1744366 attached with 34 threads
+strace: Process 1744397 detached
+strace: Process 1744406 detached
+strace: Process 1744399 detached
+strace: Process 1744398 detached
+strace: Process 1744396 detached
+strace: Process 1744395 detached
+strace: Process 1744394 detached
+strace: Process 1744393 detached
+strace: Process 1744392 detached
+strace: Process 1744391 detached
+strace: Process 1744390 detached
+strace: Process 1744389 detached
+strace: Process 1744388 detached
+strace: Process 1744387 detached
+strace: Process 1744386 detached
+strace: Process 1744385 detached
+strace: Process 1744384 detached
+strace: Process 1744383 detached
+strace: Process 1744382 detached
+strace: Process 1744381 detached
+strace: Process 1744380 detached
+strace: Process 1744379 detached
+strace: Process 1744378 detached
+strace: Process 1744377 detached
+strace: Process 1744376 detached
+strace: Process 1744375 detached
+strace: Process 1744374 detached
+strace: Process 1744373 detached
+strace: Process 1744372 detached
+strace: Process 1744371 detached
+strace: Process 1744370 detached
+strace: Process 1744369 detached
+strace: Process 1744368 detached
+strace: Process 1744366 detached
+AUD024_CERT_TIDS=1744406 
+AUD024_CERT_OPENS=24
+AUD024_EARLY_THREADS=33 (main+workers expected 33): min_start=70239015
+AUD024_CERT_TID=1744406 start_delta_ticks=8 class=blocking-on-demand
+AUD024_CLASSIFICATION=blocking
+AUD024_CLASSIFY_EXIT=0
+AUD024_RELOADS=0
+AUD024_HARNESS_PASS
+HARNESS_EXIT=0

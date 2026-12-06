@@ -1,0 +1,110 @@
+BILLING_OK accepted=1 bytes=20000
+RESILIENCE_E2E_FAIL: DNS race connected without staging (2ms): usable address came first
+--- node.log (redacted) ---
+2026-12-06T05:54:44.494566Z  INFO v2node_rust: v2node-rust starting config=/tmp/v2node-e2e-resilience/config.json nodes=1
+2026-12-06T05:54:44.521963Z DEBUG rustls::webpki::anchors: add_parsable_certificates processed 113 valid and 0 invalid certs
+2026-12-06T05:54:44.521992Z DEBUG rustls_platform_verifier::verification::others: Loaded 113 CA root certificates from the system
+2026-12-06T05:54:44.548814Z DEBUG rustls::webpki::anchors: add_parsable_certificates processed 113 valid and 0 invalid certs
+2026-12-06T05:54:44.548842Z DEBUG rustls_platform_verifier::verification::others: Loaded 113 CA root certificates from the system
+2026-12-06T05:54:44.549520Z DEBUG reqwest::connect: starting new connection 'Some("127.0.0.1")'
+2026-12-06T05:54:44.549633Z DEBUG hyper_util::client::legacy::connect::http: connecting to 127.0.0.1:18091
+2026-12-06T05:54:44.549890Z DEBUG hyper_util::client::legacy::connect::http: connected to 127.0.0.1:18091
+2026-12-06T05:54:44.552081Z DEBUG reqwest::connect: starting new connection 'Some("127.0.0.1")'
+2026-12-06T05:54:44.552125Z DEBUG hyper_util::client::legacy::connect::http: connecting to 127.0.0.1:18091
+2026-12-06T05:54:44.552366Z DEBUG hyper_util::client::legacy::connect::http: connected to 127.0.0.1:18091
+2026-12-06T05:54:44.554003Z DEBUG reqwest::connect: starting new connection 'Some("127.0.0.1")'
+2026-12-06T05:54:44.554045Z DEBUG hyper_util::client::legacy::connect::http: connecting to 127.0.0.1:18091
+2026-12-06T05:54:44.554252Z DEBUG hyper_util::client::legacy::connect::http: connected to 127.0.0.1:18091
+2026-12-06T05:54:44.555717Z  INFO v2node_rust::listener: listener started addr=127.0.0.1:20021 path=/cdn-api tls=false
+2026-12-06T05:54:44.555853Z  INFO v2node_rust::node: connection buffer capacity estimate node_id=1 max_connections=4096 relay_buffer_kib=32 per_connection_kib=128 worst_case_buffer_mib=512
+2026-12-06T05:54:44.555926Z  INFO v2node_rust::node: node runtime started node_id=1 users=1
+2026-12-06T05:54:44.930304Z DEBUG tungstenite::handshake::server: Server handshake done.
+2026-12-06T05:54:44.932104Z DEBUG v2node_rust::vless: VLESS request accepted user=1 client_ip=127.0.0.1 command=1 address=127.0.0.1 port=37305
+2026-12-06T05:54:44.933623Z DEBUG v2node_rust::vless: tcp connect attempt target=127.0.0.1:37305
+2026-12-06T05:54:45.085964Z DEBUG tungstenite::protocol: Received close frame: Some(CloseFrame { code: Normal, reason: Utf8Bytes(b"") })
+2026-12-06T05:54:46.558611Z DEBUG reqwest::connect: starting new connection 'Some("127.0.0.1")'
+2026-12-06T05:54:46.558790Z DEBUG hyper_util::client::legacy::connect::http: connecting to 127.0.0.1:18091
+2026-12-06T05:54:46.559328Z DEBUG hyper_util::client::legacy::connect::http: connected to 127.0.0.1:18091
+2026-12-06T05:54:46.560193Z DEBUG reqwest::connect: starting new connection 'Some("127.0.0.1")'
+2026-12-06T05:54:46.560480Z DEBUG hyper_util::client::legacy::connect::http: connecting to 127.0.0.1:18091
+2026-12-06T05:54:46.561071Z DEBUG hyper_util::client::legacy::connect::http: connected to 127.0.0.1:18091
+2026-12-06T05:54:46.561832Z DEBUG reqwest::connect: starting new connection 'Some("127.0.0.1")'
+2026-12-06T05:54:46.562001Z DEBUG hyper_util::client::legacy::connect::http: connecting to 127.0.0.1:18091
+2026-12-06T05:54:46.562448Z DEBUG hyper_util::client::legacy::connect::http: connected to 127.0.0.1:18091
+2026-12-06T05:54:46.562858Z  WARN v2node_rust::node: panel traffic push was not delivered; keeping it for retry batch=<redacted-uuid> bytes=20000 users=1 error=report traffic HTTP 429 Too Many Requests retry_in_secs=2
+2026-12-06T05:54:46.563758Z DEBUG reqwest::connect: starting new connection 'Some("127.0.0.1")'
+2026-12-06T05:54:46.563849Z DEBUG hyper_util::client::legacy::connect::http: connecting to 127.0.0.1:18091
+2026-12-06T05:54:46.564284Z DEBUG hyper_util::client::legacy::connect::http: connected to 127.0.0.1:18091
+2026-12-06T05:54:46.564493Z DEBUG reqwest::connect: starting new connection 'Some("127.0.0.1")'
+2026-12-06T05:54:46.564586Z DEBUG hyper_util::client::legacy::connect::http: connecting to 127.0.0.1:18091
+2026-12-06T05:54:46.564950Z DEBUG hyper_util::client::legacy::connect::http: connected to 127.0.0.1:18091
+2026-12-06T05:54:48.568094Z DEBUG reqwest::connect: starting new connection 'Some("127.0.0.1")'
+2026-12-06T05:54:48.568231Z DEBUG hyper_util::client::legacy::connect::http: connecting to 127.0.0.1:18091
+2026-12-06T05:54:48.568534Z DEBUG hyper_util::client::legacy::connect::http: connected to 127.0.0.1:18091
+2026-12-06T05:54:48.568505Z DEBUG reqwest::connect: starting new connection 'Some("127.0.0.1")'
+2026-12-06T05:54:48.568635Z DEBUG hyper_util::client::legacy::connect::http: connecting to 127.0.0.1:18091
+2026-12-06T05:54:48.569047Z DEBUG hyper_util::client::legacy::connect::http: connected to 127.0.0.1:18091
+2026-12-06T05:54:48.569849Z DEBUG reqwest::connect: starting new connection 'Some("127.0.0.1")'
+2026-12-06T05:54:48.569911Z DEBUG hyper_util::client::legacy::connect::http: connecting to 127.0.0.1:18091
+2026-12-06T05:54:48.570103Z DEBUG hyper_util::client::legacy::connect::http: connected to 127.0.0.1:18091
+2026-12-06T05:54:48.570982Z DEBUG reqwest::connect: starting new connection 'Some("127.0.0.1")'
+2026-12-06T05:54:48.571018Z DEBUG hyper_util::client::legacy::connect::http: connecting to 127.0.0.1:18091
+2026-12-06T05:54:48.571265Z DEBUG hyper_util::client::legacy::connect::http: connected to 127.0.0.1:18091
+2026-12-06T05:54:50.574142Z DEBUG reqwest::connect: starting new connection 'Some("127.0.0.1")'
+2026-12-06T05:54:50.574305Z DEBUG hyper_util::client::legacy::connect::http: connecting to 127.0.0.1:18091
+2026-12-06T05:54:50.574599Z DEBUG hyper_util::client::legacy::connect::http: connected to 127.0.0.1:18091
+2026-12-06T05:54:50.575774Z DEBUG reqwest::connect: starting new connection 'Some("127.0.0.1")'
+2026-12-06T05:54:50.575814Z DEBUG hyper_util::client::legacy::connect::http: connecting to 127.0.0.1:18091
+2026-12-06T05:54:50.576030Z DEBUG hyper_util::client::legacy::connect::http: connected to 127.0.0.1:18091
+2026-12-06T05:54:50.577217Z DEBUG reqwest::connect: starting new connection 'Some("127.0.0.1")'
+2026-12-06T05:54:50.577255Z DEBUG hyper_util::client::legacy::connect::http: connecting to 127.0.0.1:18091
+2026-12-06T05:54:50.577437Z DEBUG hyper_util::client::legacy::connect::http: connected to 127.0.0.1:18091
+2026-12-06T05:54:51.855776Z DEBUG tungstenite::handshake::server: Server handshake done.
+2026-12-06T05:54:51.878554Z DEBUG v2node_rust::vless: VLESS request accepted user=1 client_ip=127.0.0.1 command=1 address=127.0.0.1 port=39373
+2026-12-06T05:54:51.878815Z DEBUG v2node_rust::vless: tcp connect attempt target=127.0.0.1:39373
+2026-12-06T05:54:52.199972Z  INFO v2node_rust: shutdown signal received
+2026-12-06T05:54:52.200268Z  INFO v2node_rust::listener: listener stopped addr=127.0.0.1:20021 metrics=CapabilityMetricsSnapshot { requests_total: 0, token_present_total: 0, token_valid_total: 0, accepted_total: 0, rejected_total: 0, rejections: {"authentication": 0, "binding_mismatch": 0, "capacity": 0, "duplicate": 0, "early_data": 0, "malformed": 0, "missing": 0, "replay": 0, "time_window": 0, "too_large": 0, "unknown_key": 0}, validation_duration_nanos_total: 0, nonce_store_entries: 0, nonce_store_capacity: 0 }
+2026-12-06T05:54:52.574384Z DEBUG reqwest::connect: starting new connection 'Some("127.0.0.1")'
+2026-12-06T05:54:52.574498Z DEBUG hyper_util::client::legacy::connect::http: connecting to 127.0.0.1:18091
+2026-12-06T05:54:52.574812Z DEBUG hyper_util::client::legacy::connect::http: connected to 127.0.0.1:18091
+2026-12-06T05:54:52.576783Z DEBUG reqwest::connect: starting new connection 'Some("127.0.0.1")'
+2026-12-06T05:54:52.576823Z DEBUG hyper_util::client::legacy::connect::http: connecting to 127.0.0.1:18091
+2026-12-06T05:54:52.577144Z DEBUG hyper_util::client::legacy::connect::http: connected to 127.0.0.1:18091
+2026-12-06T05:54:54.032996Z DEBUG tungstenite::protocol: Received close frame: Some(CloseFrame { code: Normal, reason: Utf8Bytes(b"") })
+2026-12-06T05:54:54.033739Z  INFO v2node_rust::node: flushed residual traffic counters on shutdown node_id=1 users=1 bytes=200000
+2026-12-06T05:54:54.034253Z DEBUG reqwest::connect: starting new connection 'Some("127.0.0.1")'
+2026-12-06T05:54:54.034329Z DEBUG hyper_util::client::legacy::connect::http: connecting to 127.0.0.1:18091
+2026-12-06T05:54:54.034591Z DEBUG hyper_util::client::legacy::connect::http: connected to 127.0.0.1:18091
+2026-12-06T05:54:54.036008Z  INFO v2node_rust::node: node runtime stopped node_id=1
+2026-12-06T05:54:54.092007Z  INFO v2node_rust: v2node-rust starting config=/tmp/v2node-e2e-resilience/config.json nodes=1
+2026-12-06T05:54:54.119887Z DEBUG rustls::webpki::anchors: add_parsable_certificates processed 113 valid and 0 invalid certs
+2026-12-06T05:54:54.119918Z DEBUG rustls_platform_verifier::verification::others: Loaded 113 CA root certificates from the system
+2026-12-06T05:54:54.147816Z DEBUG rustls::webpki::anchors: add_parsable_certificates processed 113 valid and 0 invalid certs
+2026-12-06T05:54:54.147846Z DEBUG rustls_platform_verifier::verification::others: Loaded 113 CA root certificates from the system
+2026-12-06T05:54:54.148653Z DEBUG reqwest::connect: starting new connection 'Some("127.0.0.1")'
+2026-12-06T05:54:54.148765Z DEBUG hyper_util::client::legacy::connect::http: connecting to 127.0.0.1:18091
+2026-12-06T05:54:54.149050Z DEBUG hyper_util::client::legacy::connect::http: connected to 127.0.0.1:18091
+2026-12-06T05:54:54.150921Z DEBUG reqwest::connect: starting new connection 'Some("127.0.0.1")'
+2026-12-06T05:54:54.150970Z DEBUG hyper_util::client::legacy::connect::http: connecting to 127.0.0.1:18091
+2026-12-06T05:54:54.151232Z DEBUG hyper_util::client::legacy::connect::http: connected to 127.0.0.1:18091
+2026-12-06T05:54:54.152558Z DEBUG reqwest::connect: starting new connection 'Some("127.0.0.1")'
+2026-12-06T05:54:54.152602Z DEBUG hyper_util::client::legacy::connect::http: connecting to 127.0.0.1:18091
+2026-12-06T05:54:54.152816Z DEBUG hyper_util::client::legacy::connect::http: connected to 127.0.0.1:18091
+2026-12-06T05:54:54.154660Z  INFO v2node_rust::listener: listener started addr=127.0.0.1:20021 path=/cdn-api tls=false
+2026-12-06T05:54:54.154780Z  INFO v2node_rust::node: connection buffer capacity estimate node_id=1 max_connections=4096 relay_buffer_kib=32 per_connection_kib=128 worst_case_buffer_mib=512
+2026-12-06T05:54:54.154868Z  INFO v2node_rust::node: node runtime started node_id=1 users=1
+2026-12-06T05:54:54.524635Z DEBUG tungstenite::handshake::server: Server handshake done.
+2026-12-06T05:54:54.525086Z DEBUG v2node_rust::vless: VLESS request accepted user=1 client_ip=127.0.0.1 command=1 address=127.0.0.1 port=41901
+2026-12-06T05:54:54.526412Z DEBUG v2node_rust::vless: tcp connect attempt target=127.0.0.1:41901
+2026-12-06T05:54:54.728660Z DEBUG tungstenite::protocol: Received close frame: Some(CloseFrame { code: Normal, reason: Utf8Bytes(b"") })
+2026-12-06T05:54:55.136355Z DEBUG tungstenite::handshake::server: Server handshake done.
+2026-12-06T05:54:55.136701Z DEBUG v2node_rust::vless: VLESS request accepted user=1 client_ip=127.0.0.1 command=1 address=dns-race-e2e.test port=37285
+2026-12-06T05:54:55.138544Z DEBUG v2node_rust::vless: tcp connect attempt target=198.18.255.1:37285
+2026-12-06T05:54:55.439491Z DEBUG v2node_rust::vless: tcp connect attempt target=198.18.255.2:37285
+2026-12-06T05:54:55.591188Z DEBUG tungstenite::protocol: Received close frame: Some(CloseFrame { code: Normal, reason: Utf8Bytes(b"") })
+--- mock.out (redacted) ---
+
+real	0m11.499s
+user	0m0.948s
+sys	0m1.027s
+EXIT=1

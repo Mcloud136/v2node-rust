@@ -1,6 +1,6 @@
 # v2node-rust
 
-> 当前发布：**v0.2.4**（2026-12-04） · [GitHub Release](https://github.com/Mcloud136/v2node-rust/releases/tag/v0.2.4)
+> 当前发布：**v0.2.5**（2026-12-06） · [GitHub Release](https://github.com/Mcloud136/v2node-rust/releases/tag/v0.2.5)
 
 基于 Rust 的 V2Board v2node 节点端，独立于 Go 版 `v2node` 仓库。节点在 Rust 内直接实现所需的 VLESS 服务端协议子集，不依赖、不调用 Go xray-core。
 
@@ -75,7 +75,9 @@ v2node-rust-linux-amd64.tar.gz
 v2node-rust-linux-arm64.tar.gz
 ```
 
-压缩包内至少包含 `v2node-rust`，可附带 `gen_x25519`、`vless_probe`、`xhttp_gateway`、`config.example.json`。版本号策略：功能/优化发布使用正式语义版本号（如 `0.2.4`）；`-rc` 仅用于漏洞/缺陷修复候选。本地打包示例：
+> 当前 v0.2.5 Release 仅提供 **linux-amd64**；arm64 资产暂未提供（后续按需）。
+
+压缩包内至少包含 `v2node-rust`，可附带 `gen_x25519`、`vless_probe`、`xhttp_gateway`、`config.example.json`。版本号策略：功能/优化发布使用正式语义版本号（如 `0.2.5`）；`-rc` 仅用于漏洞/缺陷修复候选。本地打包示例：
 
 ```bash
 mkdir -p dist
@@ -89,7 +91,7 @@ tar -czf dist/v2node-rust-linux-amd64.tar.gz \
 # 默认仓库是 Mcloud136/v2node-rust；如你的仓库不同请设置
 export V2NODE_RUST_REPO=owner/v2node-rust
 sudo -E bash script/install.sh   # 最新版
-sudo -E bash script/install.sh 0.2.4
+sudo -E bash script/install.sh 0.2.5
 ```
 
 若 GitHub 不可达，直接用 `--local` 安装已上传的构建产物。
@@ -100,7 +102,7 @@ sudo -E bash script/install.sh 0.2.4
 v2node-rust              # 管理菜单
 v2node-rust install      # 安装（透传 install.sh 参数）
 v2node-rust update       # 更新到最新版
-v2node-rust update 0.2.4 # 更新到指定版本
+v2node-rust update 0.2.5 # 更新到指定版本
 v2node-rust start|stop|restart|status
 v2node-rust enable|disable
 v2node-rust log
@@ -135,7 +137,7 @@ v2node-rust uninstall
 | `Runtime.DrainTimeoutSecs` | 10 | 停机排空上限：SIGTERM 后最长等待该值（另加约 2 秒收尾余量，需系统 `TimeoutStopSec` 大于该值）；同时作为 UDP 下行单次写入与成功响应写入的超时。停机强制取消会话后会把仍在内存的 per-user counters 冲洗进上报/spool（`kill -9` 仍可能丢最后一窗） |
 | `Runtime.TcpKeepaliveSecs` | 60 | 接受连接的 TCP keepalive 空闲时间（间隔 15s、4 次探测）；`0` 关闭。用于在约 2 分钟内释放死链占用的连接 permit |
 | `Runtime.DnsCacheTtlSecs` | 30 | VLESS 目标的进程内 DNS 正缓存 TTL（负缓存 5s、LRU 4096）；`0` 关闭。连接失败会立即失效对应域名 |
-| `Runtime.TlsSessionResumption` | false | TLS 会话恢复（签发票据，重连免完整握手）。仅在节点自己终止 TLS 时有效；`cert_mode=none`（由 Cloudflare 终止 TLS）时无作用。密钥每节点独立、12 小时自动轮换 |
+| `Runtime.TlsSessionResumption` | false | TLS 会话恢复总开关：开启时同时启用 TLS 1.3 session ticket 与 TLS 1.2 session-id 缓存（重连可免完整握手）；关闭时两者都禁用。仅在节点自己终止 TLS 时有效；`cert_mode=none`（由 Cloudflare 终止 TLS）时无作用。开启后 ticket 密钥每节点独立、12 小时自动轮换 |
 | `Acme.DirectoryUrl` | LE staging | 生产必须显式改为 `https://acme-v02.api.letsencrypt.org/directory` |
 | `Acme.Http01Bind` | `0.0.0.0:80` | HTTP-01 挑战端口，需公网可达 |
 | `Acme.DnsEnv` | 空 | Cloudflare 凭据，形如 `{"CLOUDFLARE_DNS_API_TOKEN":"..."}`；面板下发的 `tls_settings.dns_env` 使用 `KEY=VALUE,KEY=VALUE`，会覆盖同名全局值 |

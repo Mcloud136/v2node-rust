@@ -1,0 +1,11 @@
+T3_BASELINE threads=34 blocking=0
+T3_STORM requested=4096 issued=1018 closed=1018 errors=3078
+T3_SAMPLE OSError(24, 'Too many open files')
+T3_SAMPLE OSError(24, 'Too many open files')
+T3_SAMPLE OSError(24, 'Too many open files')
+T3_PEAK threads=76 blocking=0 samples=60
+T3_DNS_QUERIES=10
+T3_AFTER threads=39 blocking=0
+T3_RELEASE echo_bytes=27 ok=True
+T3_HARNESS_FAIL
+HARNESS_EXIT=143

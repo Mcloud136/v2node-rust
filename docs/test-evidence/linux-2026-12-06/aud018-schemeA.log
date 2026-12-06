@@ -1,0 +1,7 @@
+##### false: TLS1.2 and TLS1.3 must NOT resume
+AUD018_false_tls1_2 new=6 reused=0
+AUD018_false_tls1_3 new=6 reused=0
+##### true: TLS1.2 session-id and TLS1.3 tickets must resume
+AUD018_true_tls1_2 new=1 reused=5
+AUD018_true_tls1_3 new=6 reused=0
+HARNESS_EXIT=143

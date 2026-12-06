@@ -1,0 +1,7 @@
+   Compiling v2node-rust v0.2.4 (/opt/v2node-rust-acceptance-2026-12-06/patched)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 23.29s
+
+real	0m23.650s
+user	0m38.468s
+sys	0m14.785s
+DEBUG_BUILD_EXIT=0

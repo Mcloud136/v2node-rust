@@ -1,0 +1,27 @@
+########## ROUND 1
+node::tests::delivery_drains_five_thousand_users_in_one_pass => test node::tests::delivery_drains_five_thousand_users_in_one_pass ... ok test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 172 filtered out; finished in 0.02s 
+node::tests::delivery_stops_after_first_retryable_failure_with_large_backlog => test node::tests::delivery_stops_after_first_retryable_failure_with_large_backlog ... ok test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 172 filtered out; finished in 0.02s 
+node::tests::spool_write_failure_keeps_dirty_and_retries => test node::tests::spool_write_failure_keeps_dirty_and_retries ... ok test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 172 filtered out; finished in 0.00s 
+node::tests::spool_write_failure_blocks_the_send => test node::tests::spool_write_failure_blocks_the_send ... ok test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 172 filtered out; finished in 0.00s 
+panel::tests::retry_consumes_error_body_and_reuses_the_connection => test panel::tests::retry_consumes_error_body_and_reuses_the_connection ... ok test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 172 filtered out; finished in 0.00s 
+config::tests::runtime_buffer_and_connection_upper_bounds_are_enforced => test config::tests::runtime_buffer_and_connection_upper_bounds_are_enforced ... ok test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 172 filtered out; finished in 0.00s 
+--- proto:
+encryption::tests::pump_coalesces_two_full_frames_into_one_write => test encryption::tests::pump_coalesces_two_full_frames_into_one_write ... ok test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s 
+########## ROUND 2
+node::tests::delivery_drains_five_thousand_users_in_one_pass => test node::tests::delivery_drains_five_thousand_users_in_one_pass ... ok test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 172 filtered out; finished in 0.02s 
+node::tests::delivery_stops_after_first_retryable_failure_with_large_backlog => test node::tests::delivery_stops_after_first_retryable_failure_with_large_backlog ... ok test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 172 filtered out; finished in 0.02s 
+node::tests::spool_write_failure_keeps_dirty_and_retries => test node::tests::spool_write_failure_keeps_dirty_and_retries ... ok test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 172 filtered out; finished in 0.00s 
+node::tests::spool_write_failure_blocks_the_send => test node::tests::spool_write_failure_blocks_the_send ... ok test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 172 filtered out; finished in 0.00s 
+panel::tests::retry_consumes_error_body_and_reuses_the_connection => test panel::tests::retry_consumes_error_body_and_reuses_the_connection ... ok test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 172 filtered out; finished in 0.00s 
+config::tests::runtime_buffer_and_connection_upper_bounds_are_enforced => test config::tests::runtime_buffer_and_connection_upper_bounds_are_enforced ... ok test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 172 filtered out; finished in 0.00s 
+--- proto:
+encryption::tests::pump_coalesces_two_full_frames_into_one_write => test encryption::tests::pump_coalesces_two_full_frames_into_one_write ... ok test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s 
+########## ROUND 3
+node::tests::delivery_drains_five_thousand_users_in_one_pass => test node::tests::delivery_drains_five_thousand_users_in_one_pass ... ok test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 172 filtered out; finished in 0.02s 
+node::tests::delivery_stops_after_first_retryable_failure_with_large_backlog => test node::tests::delivery_stops_after_first_retryable_failure_with_large_backlog ... ok test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 172 filtered out; finished in 0.02s 
+node::tests::spool_write_failure_keeps_dirty_and_retries => test node::tests::spool_write_failure_keeps_dirty_and_retries ... ok test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 172 filtered out; finished in 0.00s 
+node::tests::spool_write_failure_blocks_the_send => test node::tests::spool_write_failure_blocks_the_send ... ok test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 172 filtered out; finished in 0.00s 
+panel::tests::retry_consumes_error_body_and_reuses_the_connection => test panel::tests::retry_consumes_error_body_and_reuses_the_connection ... ok test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 172 filtered out; finished in 0.00s 
+config::tests::runtime_buffer_and_connection_upper_bounds_are_enforced => test config::tests::runtime_buffer_and_connection_upper_bounds_are_enforced ... ok test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 172 filtered out; finished in 0.00s 
+--- proto:
+encryption::tests::pump_coalesces_two_full_frames_into_one_write => test encryption::tests::pump_coalesces_two_full_frames_into_one_write ... ok test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s 

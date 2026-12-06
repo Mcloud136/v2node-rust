@@ -1,0 +1,59 @@
+   Compiling serde_core v1.0.229
+   Compiling serde v1.0.229
+   Compiling chacha20 v0.10.2
+   Compiling zerocopy v0.8.63
+   Compiling crossbeam-epoch v0.9.21
+   Compiling regex-automata v0.4.18
+   Compiling universal-hash v0.6.1
+   Compiling zerocopy-derive v0.8.63
+   Compiling crossbeam-deque v0.8.8
+   Compiling either v1.19.0
+   Compiling rayon-core v1.13.0
+   Compiling alloca v0.4.0
+   Compiling plotters-backend v0.3.7
+   Compiling ciborium-io v0.2.2
+   Compiling polyval v0.7.3
+   Compiling aead v0.6.1
+   Compiling same-file v1.0.6
+   Compiling cast v0.3.0
+   Compiling poly1305 v0.9.1
+   Compiling page_size v0.6.0
+   Compiling oorandom v11.1.5
+   Compiling anes v0.1.6
+   Compiling rand v0.10.3
+   Compiling itertools v0.13.0
+   Compiling ghash v0.6.0
+   Compiling walkdir v2.5.0
+   Compiling plotters-svg v0.3.7
+   Compiling aes-gcm v0.11.1
+   Compiling chacha20poly1305 v0.11.0
+   Compiling plotters v0.3.7
+   Compiling tungstenite v0.30.0
+   Compiling v2node-proto v0.1.0 (/opt/v2node-rust-acceptance-2026-12-06/patched/crates/v2node-proto)
+   Compiling rayon v1.12.0
+   Compiling tokio-tungstenite v0.30.0
+   Compiling criterion-plot v0.8.2
+   Compiling serde_json v1.0.154
+   Compiling axum v0.8.9
+   Compiling uuid v1.29.2
+   Compiling matchers v0.2.0
+   Compiling regex v1.13.1
+   Compiling serde_urlencoded v0.7.1
+   Compiling rmp-serde v1.3.1
+   Compiling tracing-subscriber v0.3.23
+   Compiling instant-acme v0.8.5
+   Compiling reqwest v0.13.5
+   Compiling tinytemplate v1.2.1
+   Compiling half v2.7.1
+   Compiling ciborium-ll v0.2.2
+   Compiling ciborium v0.2.2
+   Compiling tonic v0.14.9
+   Compiling criterion v0.8.2
+   Compiling tonic-prost v0.14.9
+   Compiling v2node-rust v0.2.4 (/opt/v2node-rust-acceptance-2026-12-06/patched)
+    Finished `release` profile [optimized] target(s) in 34.80s
+
+real	0m34.893s
+user	1m33.947s
+sys	0m13.052s
+PATCH_BUILD_EXIT=0

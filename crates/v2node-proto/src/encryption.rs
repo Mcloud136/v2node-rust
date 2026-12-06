@@ -986,7 +986,10 @@ where
                     Ok(read) => read,
                 };
                 frame_tmp.clear();
-                let flush_limit = capacity.max(1024);
+                // Two full 8 KiB chunks need 2*(5 + 8192 + 16) = 16426 bytes;
+                // `frame_tmp` is pooled at `capacity + 64`, so this lets a
+                // 16 KiB app read leave in one write instead of two.
+                let flush_limit = capacity.max(1024) + 64;
                 let mut failed = false;
                 for chunk in app_tmp[..read].chunks(8192) {
                     let frame_len = 5 + chunk.len() + 16;
@@ -1322,6 +1325,78 @@ mod tests {
             .await
             .expect("pump did not stop")
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn pump_coalesces_two_full_frames_into_one_write() {
+        use std::pin::Pin;
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+        use std::task::{Context as TaskContext, Poll};
+        use std::time::Duration;
+
+        struct CountingWriter {
+            writes: Arc<AtomicUsize>,
+        }
+
+        impl AsyncWrite for CountingWriter {
+            fn poll_write(
+                self: Pin<&mut Self>,
+                _cx: &mut TaskContext<'_>,
+                buf: &[u8],
+            ) -> Poll<std::io::Result<usize>> {
+                self.writes.fetch_add(1, AtomicOrdering::SeqCst);
+                Poll::Ready(Ok(buf.len()))
+            }
+
+            fn poll_flush(
+                self: Pin<&mut Self>,
+                _cx: &mut TaskContext<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+
+            fn poll_shutdown(
+                self: Pin<&mut Self>,
+                _cx: &mut TaskContext<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+        }
+
+        let (net_peer, net_pump) = tokio::io::duplex(1024);
+        let (_peer_reader, peer_writer) = tokio::io::split(net_peer);
+        let (net_reader, _net_writer) = tokio::io::split(net_pump);
+        drop(peer_writer);
+        let writes = Arc::new(AtomicUsize::new(0));
+        let read_aead = AeadState::new(b"ctx", b"read", CipherKind::Aes).unwrap();
+        let write_aead = AeadState::new(b"ctx", b"write", CipherKind::Aes).unwrap();
+        let (app, pump) = run_pump(
+            net_reader,
+            CountingWriter {
+                writes: writes.clone(),
+            },
+            read_aead,
+            write_aead,
+            16 * 1024,
+            None,
+            None,
+            PumpRole::Server,
+        );
+        let (_app_reader, mut app_writer) = tokio::io::split(app);
+        app_writer.write_all(&vec![0u8; 16 * 1024]).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while writes.load(AtomicOrdering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("pump must write the encrypted frames");
+        assert_eq!(
+            writes.load(AtomicOrdering::SeqCst),
+            1,
+            "16 KiB plaintext (two 8 KiB frames) must leave in one write"
+        );
+        pump.abort();
     }
 
     #[tokio::test]

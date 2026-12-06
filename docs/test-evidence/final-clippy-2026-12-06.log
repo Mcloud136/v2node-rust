@@ -1,0 +1,8 @@
+    Checking v2node-proto v0.1.0 (D:\wxmuma\v2node-rust\crates\v2node-proto)
+   Compiling v2node-rust v0.2.4 (D:\wxmuma\v2node-rust)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.74s
+
+real	0m4.833s
+user	0m0.015s
+sys	0m0.000s
+EXIT=0

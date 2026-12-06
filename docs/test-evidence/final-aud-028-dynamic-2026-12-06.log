@@ -1,0 +1,20 @@
+===== CASE relay_oversize
+Error: Runtime.RelayBufferSize must be <= 1048576
+EXIT=1
+===== CASE header_oversize
+Error: Runtime.WsMaxHeaderBytes must be <= 65536
+EXIT=1
+===== CASE message_oversize
+Error: Runtime.WsMaxMessageBytes must be <= 16777216
+EXIT=1
+===== CASE maxconn_oversize
+Error: Runtime.MaxConnections must be <= 1000000 (0 means unlimited)
+EXIT=1
+===== CASE boundary_legal
+2026-12-06T04:57:02.890233Z  INFO v2node_rust: v2node-rust starting config=C:\Users\Administrator\AppData\Local\Temp\tmp.ykxZixoC2H\boundary_legal.json nodes=1
+Error: panel request failed (timeout)
+EXIT=1
+===== CASE maxconn_zero
+2026-12-06T04:57:03.959243Z  INFO v2node_rust: v2node-rust starting config=C:\Users\Administrator\AppData\Local\Temp\tmp.ykxZixoC2H\maxconn_zero.json nodes=1
+Error: panel request failed (timeout)
+EXIT=1

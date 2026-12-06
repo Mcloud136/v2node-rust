@@ -1,0 +1,18 @@
+##### L2 RUN 1
+W7  handshake median               350.2 us
+W9  1 MiB single session            0.52 ms     1925.3 MiB/s
+   1 workers      6.72 ms    1191.2 MiB/s  speedup  1.00x
+##### L2 RUN 2
+W7  handshake median               391.0 us
+W9  1 MiB single session            0.48 ms     2069.5 MiB/s
+   1 workers      7.34 ms    1090.4 MiB/s  speedup  1.00x
+   2 workers      3.88 ms    2061.3 MiB/s  speedup  1.89x
+   4 workers      2.35 ms    3404.4 MiB/s  speedup  3.12x
+   8 workers      1.99 ms    4017.5 MiB/s  speedup  3.68x
+##### L2 RUN 3
+W7  handshake median               362.0 us
+W9  1 MiB single session            0.59 ms     1701.3 MiB/s
+   1 workers      7.80 ms    1026.2 MiB/s  speedup  1.00x
+   2 workers      4.22 ms    1896.5 MiB/s  speedup  1.85x
+   4 workers      2.37 ms    3370.7 MiB/s  speedup  3.28x
+   8 workers      2.00 ms    3991.4 MiB/s  speedup  3.89x

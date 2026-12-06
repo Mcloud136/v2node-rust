@@ -1,0 +1,46 @@
+##### xhttp_gateway_e2e
+XHTTP_GATEWAY_REAL_IP_OK
+XHTTP_GATEWAY_PASS dir=/tmp/v2node-xhttp-gateway.FPsqSS
+EXIT=0
+##### xhttp_two_user
+NEGATIVE_OK wrong-uuid
+NEGATIVE_OK wrong-encryption
+NEGATIVE_OK wrong-path
+ACTIVE_SESSION_CLOSED 2.66
+NEGATIVE_OK user-2-revoked
+XHTTP_ACTIVE_SESSION_CLOSE_OK
+Restarting Xray sidecar to verify rebuild
+XHTTP_RESTART_REBUILD_OK
+XHTTP_TWO_USER_ACCOUNTING_OK {'2': (88, 200123), '1': (100317, 400414)}
+XHTTP_TWO_USER_PASS mode=packet-up dir=/tmp/v2node-xhttp-two-user.jdxlIr
+EXIT=0
+##### xhttp_scale
+XHTTP_SCALE_OK n=100 startup_ms=533 rebuild_ms=0 rust_restart_ms=0 batch_ms=0 node_rss_kb=26036 xray_rss_kb=37480 node_fd=12 xray_fd=9
+XHTTP_SCALE_OK n=1000 startup_ms=2069 rebuild_ms=0 rust_restart_ms=0 batch_ms=0 node_rss_kb=27540 xray_rss_kb=42464 node_fd=12 xray_fd=9
+XHTTP_SCALE_OK n=5000 startup_ms=8193 rebuild_ms=0 rust_restart_ms=0 batch_ms=0 node_rss_kb=29016 xray_rss_kb=60944 node_fd=12 xray_fd=9
+XHTTP_SCALE_PASS levels=100 1000 5000 restart=0 rust_restart=0 batch=0
+EXIT=0
+##### interop_xray
+Xray 26.11.9 (Xray, Penetrates Everything.) 676eaf6 (go1.27.3 linux/amd64)
+INTEROP_RS_OK mode=native get=200003 post=100000
+INTEROP_RS_OK mode=xorpub get=200003 post=100000
+INTEROP_RS_OK mode=random get=200003 post=100000
+INTEROP_XS_OK mode=native tcp=100000 udp=hello-udp
+INTEROP_XS_OK mode=xorpub tcp=100000 udp=hello-udp
+INTEROP_XS_OK mode=random tcp=100000 udp=hello-udp
+INTEROP_ALL_PASS
+EXIT=0
+##### xhttp_real_ip
+NEGATIVE_OK wrong-uuid
+NEGATIVE_OK wrong-encryption
+XHTTP_REAL_IP_REPORT_OK
+XHTTP_REAL_IP_XRAY_RESTART_OK
+XHTTP_REAL_IP_RUST_RESTART_OK
+XHTTP_REAL_IP_DEVICE_LIMIT_OK
+XHTTP_REAL_IP_SAME_IP_OK
+XHTTP_REAL_IP_FAIL_CLOSED_OK
+XHTTP_REAL_IP_ACTIVE_CLOSE_OK 2176ms
+XHTTP_REAL_IP_REVOKE_OK
+XHTTP_REAL_IP_ACCOUNTING_OK 246 600361
+XHTTP_REAL_IP_PASS mode=stream-up tls=0 dir=/tmp/v2node-xhttp-real-ip.4wAJSY
+EXIT=0

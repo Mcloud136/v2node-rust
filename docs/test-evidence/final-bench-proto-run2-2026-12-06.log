@@ -1,0 +1,180 @@
+    Finished `bench` profile [optimized] target(s) in 0.19s
+     Running benches\proto_bench.rs (target\release\build\v2node-rust/cc6b5a079aca8bff\out\proto_bench-cc6b5a079aca8bff.exe)
+Gnuplot not found, using plotters backend
+=== per-iteration percentile probe (timer overhead ~20-30ns) ===
+P99PROBE W1 derive_key_raw                  p50=   200.0ns p99=   200.0ns p999=   200.0ns n=5000
+P99PROBE W2 ClientEncryptionConfig::parse   p50=   200.0ns p99=   200.0ns p999=   600.0ns n=5000
+P99PROBE W3 EncryptionServer::from_decryption p50= 11900.0ns p99= 14900.0ns p999= 59000.0ns n=5000
+P99PROBE W4 AES-256-GCM seal 8192B          p50=  1900.0ns p99=  2700.0ns p999= 15800.0ns n=5000
+P99PROBE W5 AES-256-GCM open 8192B          p50=  1900.0ns p99=  3500.0ns p999=  6100.0ns n=5000
+P99PROBE W6 pump-style alloc+copy 8192B     p50=   200.0ns p99=   400.0ns p999=  1300.0ns n=5000
+=== criterion groups ===
+Benchmarking W1 derive_key_raw
+Benchmarking W1 derive_key_raw: Warming up for 3.0000 s
+Benchmarking W1 derive_key_raw: Collecting 100 samples in estimated 5.0001 s (27M iterations)
+Benchmarking W1 derive_key_raw: Analyzing
+W1 derive_key_raw       time:   [170.42 ns 172.07 ns 173.86 ns]
+                        change: [+9.4608% +12.715% +15.500%] (p = 0.00 < 0.05)
+                        Performance has regressed.
+Found 13 outliers among 100 measurements (13.00%)
+  3 (3.00%) high mild
+  10 (10.00%) high severe
+
+Benchmarking W2 ClientEncryptionConfig::parse
+Benchmarking W2 ClientEncryptionConfig::parse: Warming up for 3.0000 s
+Benchmarking W2 ClientEncryptionConfig::parse: Collecting 100 samples in estimated 5.0005 s (27M iterations)
+Benchmarking W2 ClientEncryptionConfig::parse: Analyzing
+W2 ClientEncryptionConfig::parse
+                        time:   [181.44 ns 184.24 ns 187.51 ns]
+                        change: [+8.1015% +10.224% +12.335%] (p = 0.00 < 0.05)
+                        Performance has regressed.
+Found 7 outliers among 100 measurements (7.00%)
+  5 (5.00%) high mild
+  2 (2.00%) high severe
+
+Benchmarking W3 EncryptionServer::from_decryption
+Benchmarking W3 EncryptionServer::from_decryption: Warming up for 3.0000 s
+Benchmarking W3 EncryptionServer::from_decryption: Collecting 100 samples in estimated 5.0102 s (384k iterations)
+Benchmarking W3 EncryptionServer::from_decryption: Analyzing
+W3 EncryptionServer::from_decryption
+                        time:   [11.825 µs 12.101 µs 12.360 µs]
+                        change: [−2.3098% −0.4285% +1.4715%] (p = 0.67 > 0.05)
+                        No change in performance detected.
+Found 17 outliers among 100 measurements (17.00%)
+  12 (12.00%) high mild
+  5 (5.00%) high severe
+
+Benchmarking W4 AES-256-GCM seal 8192B
+Benchmarking W4 AES-256-GCM seal 8192B: Warming up for 3.0000 s
+Benchmarking W4 AES-256-GCM seal 8192B: Collecting 100 samples in estimated 5.0016 s (2.1M iterations)
+Benchmarking W4 AES-256-GCM seal 8192B: Analyzing
+W4 AES-256-GCM seal 8192B
+                        time:   [2.1349 µs 2.1410 µs 2.1473 µs]
+                        change: [+4.4612% +5.9705% +7.4039%] (p = 0.00 < 0.05)
+                        Performance has regressed.
+Found 7 outliers among 100 measurements (7.00%)
+  7 (7.00%) high mild
+
+Benchmarking W5 AES-256-GCM open 8192B
+Benchmarking W5 AES-256-GCM open 8192B: Warming up for 3.0000 s
+Benchmarking W5 AES-256-GCM open 8192B: Collecting 100 samples in estimated 5.0081 s (2.2M iterations)
+Benchmarking W5 AES-256-GCM open 8192B: Analyzing
+W5 AES-256-GCM open 8192B
+                        time:   [2.1830 µs 2.1983 µs 2.2169 µs]
+                        change: [+12.415% +13.743% +15.034%] (p = 0.00 < 0.05)
+                        Performance has regressed.
+Found 6 outliers among 100 measurements (6.00%)
+  4 (4.00%) high mild
+  2 (2.00%) high severe
+
+Benchmarking W4-NI AES-256-GCM seal 8192B (ring)
+Benchmarking W4-NI AES-256-GCM seal 8192B (ring): Warming up for 3.0000 s
+Benchmarking W4-NI AES-256-GCM seal 8192B (ring): Collecting 100 samples in estimated 5.0010 s (5.4M iterations)
+Benchmarking W4-NI AES-256-GCM seal 8192B (ring): Analyzing
+W4-NI AES-256-GCM seal 8192B (ring)
+                        time:   [917.78 ns 924.99 ns 933.85 ns]
+                        change: [−3.7355% −1.8987% −0.2118%] (p = 0.04 < 0.05)
+                        Change within noise threshold.
+Found 7 outliers among 100 measurements (7.00%)
+  6 (6.00%) high mild
+  1 (1.00%) high severe
+
+Benchmarking W5-NI AES-256-GCM open 8192B (ring)
+Benchmarking W5-NI AES-256-GCM open 8192B (ring): Warming up for 3.0000 s
+Benchmarking W5-NI AES-256-GCM open 8192B (ring): Collecting 100 samples in estimated 5.0031 s (6.8M iterations)
+Benchmarking W5-NI AES-256-GCM open 8192B (ring): Analyzing
+W5-NI AES-256-GCM open 8192B (ring)
+                        time:   [714.26 ns 719.20 ns 725.56 ns]
+                        change: [−3.1627% −0.8924% +1.5277%] (p = 0.47 > 0.05)
+                        No change in performance detected.
+Found 3 outliers among 100 measurements (3.00%)
+  1 (1.00%) high mild
+  2 (2.00%) high severe
+
+Benchmarking W4-NI-ZA seal 8192B (ring, reused buffer)
+Benchmarking W4-NI-ZA seal 8192B (ring, reused buffer): Warming up for 3.0000 s
+Benchmarking W4-NI-ZA seal 8192B (ring, reused buffer): Collecting 100 samples in estimated 5.0028 s (7.2M iterations)
+Benchmarking W4-NI-ZA seal 8192B (ring, reused buffer): Analyzing
+W4-NI-ZA seal 8192B (ring, reused buffer)
+                        time:   [676.54 ns 682.21 ns 688.82 ns]
+                        change: [−9.4490% −7.5709% −5.7839%] (p = 0.00 < 0.05)
+                        Performance has improved.
+Found 5 outliers among 100 measurements (5.00%)
+  3 (3.00%) high mild
+  2 (2.00%) high severe
+
+Benchmarking W5-NI-ZA open 8192B (ring, reused buffer)
+Benchmarking W5-NI-ZA open 8192B (ring, reused buffer): Warming up for 3.0000 s
+Benchmarking W5-NI-ZA open 8192B (ring, reused buffer): Collecting 100 samples in estimated 5.0031 s (7.2M iterations)
+Benchmarking W5-NI-ZA open 8192B (ring, reused buffer): Analyzing
+W5-NI-ZA open 8192B (ring, reused buffer)
+                        time:   [686.46 ns 695.11 ns 705.59 ns]
+                        change: [−1.1800% +0.9150% +2.8144%] (p = 0.38 > 0.05)
+                        No change in performance detected.
+Found 8 outliers among 100 measurements (8.00%)
+  8 (8.00%) high mild
+
+Benchmarking W4-ChaCha seal 8192B (RustCrypto)
+Benchmarking W4-ChaCha seal 8192B (RustCrypto): Warming up for 3.0000 s
+Benchmarking W4-ChaCha seal 8192B (RustCrypto): Collecting 100 samples in estimated 5.0048 s (828k iterations)
+Benchmarking W4-ChaCha seal 8192B (RustCrypto): Analyzing
+W4-ChaCha seal 8192B (RustCrypto)
+                        time:   [5.7904 µs 5.8238 µs 5.8666 µs]
+                        change: [+22.073% +28.015% +34.541%] (p = 0.00 < 0.05)
+                        Performance has regressed.
+Found 13 outliers among 100 measurements (13.00%)
+  3 (3.00%) high mild
+  10 (10.00%) high severe
+
+Benchmarking W5-ChaCha open 8192B (RustCrypto)
+Benchmarking W5-ChaCha open 8192B (RustCrypto): Warming up for 3.0000 s
+Benchmarking W5-ChaCha open 8192B (RustCrypto): Collecting 100 samples in estimated 5.0223 s (828k iterations)
+Benchmarking W5-ChaCha open 8192B (RustCrypto): Analyzing
+W5-ChaCha open 8192B (RustCrypto)
+                        time:   [5.7952 µs 5.8466 µs 5.9124 µs]
+                        change: [+15.195% +16.761% +18.256%] (p = 0.00 < 0.05)
+                        Performance has regressed.
+Found 7 outliers among 100 measurements (7.00%)
+  5 (5.00%) high mild
+  2 (2.00%) high severe
+
+Benchmarking W4-ChaCha-NI seal 8192B (ring)
+Benchmarking W4-ChaCha-NI seal 8192B (ring): Warming up for 3.0000 s
+Benchmarking W4-ChaCha-NI seal 8192B (ring): Collecting 100 samples in estimated 5.0107 s (1.4M iterations)
+Benchmarking W4-ChaCha-NI seal 8192B (ring): Analyzing
+W4-ChaCha-NI seal 8192B (ring)
+                        time:   [3.2097 µs 3.2558 µs 3.3109 µs]
+                        change: [+10.719% +12.750% +14.601%] (p = 0.00 < 0.05)
+                        Performance has regressed.
+Found 3 outliers among 100 measurements (3.00%)
+  3 (3.00%) high mild
+
+Benchmarking W5-ChaCha-NI open 8192B (ring)
+Benchmarking W5-ChaCha-NI open 8192B (ring): Warming up for 3.0000 s
+Benchmarking W5-ChaCha-NI open 8192B (ring): Collecting 100 samples in estimated 5.0065 s (1.7M iterations)
+Benchmarking W5-ChaCha-NI open 8192B (ring): Analyzing
+W5-ChaCha-NI open 8192B (ring)
+                        time:   [2.8731 µs 2.9208 µs 2.9724 µs]
+                        change: [−5.4056% −3.6791% −2.0262%] (p = 0.00 < 0.05)
+                        Performance has improved.
+Found 11 outliers among 100 measurements (11.00%)
+  9 (9.00%) high mild
+  2 (2.00%) high severe
+
+Benchmarking W6 pump-style alloc+copy 8192B
+Benchmarking W6 pump-style alloc+copy 8192B: Warming up for 3.0000 s
+Benchmarking W6 pump-style alloc+copy 8192B: Collecting 100 samples in estimated 5.0007 s (28M iterations)
+Benchmarking W6 pump-style alloc+copy 8192B: Analyzing
+W6 pump-style alloc+copy 8192B
+                        time:   [177.45 ns 181.83 ns 186.01 ns]
+                        change: [−0.3184% +1.0561% +2.4773%] (p = 0.15 > 0.05)
+                        No change in performance detected.
+Found 16 outliers among 100 measurements (16.00%)
+  9 (9.00%) high mild
+  7 (7.00%) high severe
+
+
+real	2m11.641s
+user	0m0.000s
+sys	0m0.000s
+EXIT=0

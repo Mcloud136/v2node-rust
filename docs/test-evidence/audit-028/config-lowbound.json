@@ -1,0 +1,10 @@
+{
+  "Log": {"Level": "info", "Output": "", "Access": "none", "Ansi": false},
+  "Nodes": [
+    {"ApiHost": "http://127.0.0.1:9", "NodeID": 1, "ApiKey": "audit-test-only", "Timeout": 1, "RetryCount": 0}
+  ],
+  "PprofPort": 0,
+  "Runtime": {
+    "RelayBufferSize": 100
+  }
+}

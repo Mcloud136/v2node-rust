@@ -1,0 +1,43 @@
+AUD024_BASELINE_TIDS=34
+strace: Process 1743029 attached with 34 threads
+strace: Process 1743062 detached
+strace: Process 1743065 detached
+strace: Process 1743069 detached
+strace: Process 1743063 detached
+strace: Process 1743061 detached
+strace: Process 1743060 detached
+strace: Process 1743059 detached
+strace: Process 1743058 detached
+strace: Process 1743057 detached
+strace: Process 1743056 detached
+strace: Process 1743055 detached
+strace: Process 1743054 detached
+strace: Process 1743053 detached
+strace: Process 1743052 detached
+strace: Process 1743051 detached
+strace: Process 1743050 detached
+strace: Process 1743049 detached
+strace: Process 1743048 detached
+strace: Process 1743047 detached
+strace: Process 1743046 detached
+strace: Process 1743045 detached
+strace: Process 1743044 detached
+strace: Process 1743043 detached
+strace: Process 1743042 detached
+strace: Process 1743041 detached
+strace: Process 1743040 detached
+strace: Process 1743039 detached
+strace: Process 1743038 detached
+strace: Process 1743037 detached
+strace: Process 1743036 detached
+strace: Process 1743035 detached
+strace: Process 1743034 detached
+strace: Process 1743033 detached
+strace: Process 1743029 detached
+AUD024_CERT_TIDS=1743069 
+AUD024_CERT_OPENS=24
+AUD024_TID_IN_BASELINE=1743069 comm=tokio-rt-worker
+AUD024_TID_SUMMARY new=0 baseline=1
+AUD024_RELOADS=0
+AUD024_HARNESS_FAIL
+HARNESS_EXIT=1

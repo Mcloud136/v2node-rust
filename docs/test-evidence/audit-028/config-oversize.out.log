@@ -1,0 +1,2 @@
+2026-12-06T03:51:21.016934Z  INFO v2node_rust: v2node-rust starting config=docs/test-evidence/audit-028/config-oversize.json nodes=1
+Error: panel request failed (timeout)

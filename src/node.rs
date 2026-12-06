@@ -657,9 +657,6 @@ async fn ensure_acme_certificate(
 const MAX_BATCH_USERS: usize = 500;
 const UNKNOWN_REPLAY_SECS: u64 = 240;
 const SPOOL_VERSION: u32 = 1;
-/// Upper bound on panel requests per deliver pass: a 429/5xx storm must not turn
-/// one report cycle into an unbounded retry loop.
-const MAX_SEND_BATCHES_PER_ROUND: usize = 8;
 const RETRY_BASE_SECS: u64 = 2;
 const RETRY_MAX_SECS: u64 = 60;
 /// Report-loop delivery pass cap; a black-hole panel must not hold the
@@ -751,8 +748,23 @@ fn aggregate_entries(left: &[SpoolEntry], right: &[SpoolEntry]) -> Vec<SpoolEntr
 }
 
 enum SpoolJob {
-    Write { path: PathBuf, bytes: Vec<u8> },
-    Delete { path: PathBuf },
+    Write {
+        path: PathBuf,
+        generation: u64,
+        snapshot: Arc<[SpoolBatch]>,
+    },
+    Delete {
+        path: PathBuf,
+        generation: u64,
+    },
+}
+
+impl SpoolJob {
+    fn generation(&self) -> u64 {
+        match self {
+            Self::Write { generation, .. } | Self::Delete { generation, .. } => *generation,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -762,31 +774,55 @@ fn test_spool_writes() -> &'static parking_lot::Mutex<HashMap<PathBuf, usize>> {
     WRITES.get_or_init(|| parking_lot::Mutex::new(HashMap::new()))
 }
 
-fn write_spool_job(job: SpoolJob) {
+/// Serialize and persist one spool job on the blocking pool. Returns the job
+/// generation on success so the reporter can clear `spool_dirty` only after the
+/// snapshot is actually on disk.
+fn write_spool_job(job: SpoolJob) -> Option<u64> {
     match job {
-        SpoolJob::Delete { path } => {
+        SpoolJob::Delete { path, generation } => {
             #[cfg(test)]
             {
                 *test_spool_writes().lock().entry(path.clone()).or_insert(0) += 1;
             }
-            let _ = fs::remove_file(path);
+            match fs::remove_file(&path) {
+                Ok(()) => Some(generation),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(generation),
+                Err(error) => {
+                    warn!(error = %error, path = %path.display(), "delete traffic spool failed");
+                    None
+                }
+            }
         }
-        SpoolJob::Write { path, bytes } => {
+        SpoolJob::Write {
+            path,
+            generation,
+            snapshot,
+        } => {
             #[cfg(test)]
             {
                 *test_spool_writes().lock().entry(path.clone()).or_insert(0) += 1;
             }
-            write_spool_bytes(&path, &bytes);
+            let data = SpoolFileRef {
+                version: SPOOL_VERSION,
+                batches: &snapshot,
+            };
+            match serde_json::to_vec(&data) {
+                Ok(bytes) => write_spool_bytes(&path, &bytes).then_some(generation),
+                Err(error) => {
+                    warn!(error = %error, "serialize traffic spool failed");
+                    None
+                }
+            }
         }
     }
 }
 
-fn write_spool_bytes(path: &PathBuf, bytes: &[u8]) {
+fn write_spool_bytes(path: &PathBuf, bytes: &[u8]) -> bool {
     if let Some(parent) = path.parent()
         && let Err(error) = fs::create_dir_all(parent)
     {
         warn!(error = %error, path = %parent.display(), "create traffic spool directory failed");
-        return;
+        return false;
     }
     let temporary = path.with_extension("tmp");
     let result = (|| -> std::io::Result<()> {
@@ -823,7 +859,9 @@ fn write_spool_bytes(path: &PathBuf, bytes: &[u8]) {
     if let Err(error) = result {
         warn!(error = %error, path = %path.display(), "write traffic spool failed");
         let _ = fs::remove_file(&temporary);
+        return false;
     }
+    true
 }
 
 /// Single-flight spool writer.
@@ -841,6 +879,10 @@ struct SpoolWriterInner {
     pending: parking_lot::Mutex<Option<SpoolJob>>,
     scheduled: std::sync::atomic::AtomicBool,
     write_lock: tokio::sync::Mutex<()>,
+    /// Highest snapshot generation confirmed on disk.
+    acked_generation: std::sync::atomic::AtomicU64,
+    /// Highest snapshot generation whose serialization/write failed.
+    failed_generation: std::sync::atomic::AtomicU64,
 }
 
 impl SpoolWriter {
@@ -850,8 +892,27 @@ impl SpoolWriter {
                 pending: parking_lot::Mutex::new(None),
                 scheduled: std::sync::atomic::AtomicBool::new(false),
                 write_lock: tokio::sync::Mutex::new(()),
+                acked_generation: std::sync::atomic::AtomicU64::new(0),
+                failed_generation: std::sync::atomic::AtomicU64::new(0),
             }),
         }
+    }
+
+    fn acked_generation(&self) -> u64 {
+        self.inner
+            .acked_generation
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn failed_generation(&self) -> u64 {
+        self.inner
+            .failed_generation
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Whether a snapshot at least as new as `generation` is on disk.
+    fn acked_at_least(&self, generation: u64) -> bool {
+        self.acked_generation() >= generation
     }
 
     fn submit(&self, job: SpoolJob) {
@@ -870,7 +931,7 @@ impl SpoolWriter {
             // Plain unit tests construct reporters without a runtime; fall back
             // to a synchronous write so state still reaches the spool.
             if let Some(job) = self.inner.pending.lock().take() {
-                write_spool_job(job);
+                record_spool_result(&self.inner, job.generation(), write_spool_job(job));
             }
             self.inner
                 .scheduled
@@ -895,6 +956,17 @@ impl SpoolWriter {
     }
 }
 
+fn record_spool_result(inner: &SpoolWriterInner, generation: u64, result: Option<u64>) {
+    match result {
+        Some(done) => inner
+            .acked_generation
+            .fetch_max(done, std::sync::atomic::Ordering::AcqRel),
+        None => inner
+            .failed_generation
+            .fetch_max(generation, std::sync::atomic::Ordering::AcqRel),
+    };
+}
+
 async fn run_spool_writer(inner: Arc<SpoolWriterInner>) {
     loop {
         let guard = inner.write_lock.lock().await;
@@ -915,7 +987,9 @@ async fn run_spool_writer(inner: Arc<SpoolWriterInner>) {
             }
             return;
         };
-        let _ = tokio::task::spawn_blocking(move || write_spool_job(job)).await;
+        let generation = job.generation();
+        let result = tokio::task::spawn_blocking(move || write_spool_job(job)).await;
+        record_spool_result(&inner, generation, result.ok().flatten());
         drop(guard);
     }
 }
@@ -928,6 +1002,11 @@ struct TrafficReporter {
     spool_path: Option<PathBuf>,
     writer: SpoolWriter,
     spool_dirty: bool,
+    /// Incremented on every state change; the snapshot carrying this
+    /// generation must reach disk before `spool_dirty` can be cleared.
+    spool_generation: u64,
+    /// Latest generation handed to the single-flight writer.
+    spool_submitted_generation: u64,
     /// Serializes the send phase (report loop, poll loop, shutdown drain) so a
     /// batch is never sent twice concurrently.
     deliver_lock: Arc<tokio::sync::Mutex<()>>,
@@ -948,6 +1027,8 @@ impl TrafficReporter {
             spool_path,
             writer: SpoolWriter::new(),
             spool_dirty: false,
+            spool_generation: 0,
+            spool_submitted_generation: 0,
             deliver_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
@@ -1020,7 +1101,7 @@ impl TrafficReporter {
                 next_attempt_unix: 0,
             });
         }
-        self.spool_dirty = true;
+        self.mark_spool_dirty();
     }
 
     /// Merge adjacent NotSent batches up to `MAX_BATCH_USERS`.
@@ -1049,7 +1130,7 @@ impl TrafficReporter {
                 left.entries = aggregate_entries(&left.entries, &right.entries);
                 left.attempts = left.attempts.max(right.attempts);
                 left.next_attempt_unix = left.next_attempt_unix.max(right.next_attempt_unix);
-                self.spool_dirty = true;
+                self.mark_spool_dirty();
             } else {
                 index += 1;
             }
@@ -1121,33 +1202,53 @@ impl TrafficReporter {
     /// Mark the spool as needing a write; the write itself is coalesced by the
     /// single-flight writer.
     fn write_spool(&mut self) {
-        self.spool_dirty = true;
+        self.mark_spool_dirty();
         self.write_spool_if_dirty();
     }
 
-    /// Serialize the current state with a borrowed view and hand it to the
-    /// writer. Must be called while holding the reporter lock so `batches` is a
+    fn mark_spool_dirty(&mut self) {
+        self.spool_dirty = true;
+        self.spool_generation = self.spool_generation.wrapping_add(1);
+    }
+
+    /// Clone the current state and hand it to the writer. JSON serialization
+    /// and the disk write happen on the blocking pool, not under the reporter
+    /// lock. `spool_dirty` is cleared only after the writer acknowledges this
+    /// generation; a failed write leaves it set so a later call retries.
+    /// Must be called while holding the reporter lock so `batches` is a
     /// consistent snapshot.
     fn write_spool_if_dirty(&mut self) {
         if !self.spool_dirty {
             return;
         }
-        self.spool_dirty = false;
         let Some(path) = self.spool_path.clone() else {
             return;
         };
-        if self.batches.is_empty() {
-            self.writer.submit(SpoolJob::Delete { path });
+        if self.writer.acked_generation() >= self.spool_generation {
+            self.spool_dirty = false;
             return;
         }
-        let data = SpoolFileRef {
-            version: SPOOL_VERSION,
-            batches: &self.batches,
-        };
-        match serde_json::to_vec(&data) {
-            Ok(bytes) => self.writer.submit(SpoolJob::Write { path, bytes }),
-            Err(error) => warn!(error = %error, "serialize traffic spool failed"),
+        if self.spool_submitted_generation >= self.spool_generation
+            && self.writer.failed_generation() < self.spool_submitted_generation
+        {
+            // The newest snapshot is still in flight; the writer coalesces it
+            // with any older queued job.
+            return;
         }
+        self.spool_submitted_generation = self.spool_generation;
+        if self.batches.is_empty() {
+            self.writer.submit(SpoolJob::Delete {
+                path,
+                generation: self.spool_generation,
+            });
+            return;
+        }
+        let snapshot: Arc<[SpoolBatch]> = Arc::from(self.batches.clone());
+        self.writer.submit(SpoolJob::Write {
+            path,
+            generation: self.spool_generation,
+            snapshot,
+        });
     }
 
     /// Wait until the latest spool snapshot is on disk (shutdown drain).
@@ -1175,7 +1276,7 @@ impl TrafficReporter {
                     users = batch.entries.len(),
                     "dropping stale traffic batch"
                 );
-                self.spool_dirty = true;
+                self.mark_spool_dirty();
                 continue;
             }
             index += 1;
@@ -1189,7 +1290,7 @@ impl TrafficReporter {
             self.batches[index].unknown_since_unix = now;
         }
         self.batches[index].state = SpoolState::Sending;
-        self.spool_dirty = true;
+        self.mark_spool_dirty();
         let batch = &self.batches[index];
         let traffic: Vec<UserTraffic> = batch
             .entries
@@ -1224,6 +1325,7 @@ impl TrafficReporter {
     /// dropped to avoid double billing" rule applies (M3).
     fn requeue_sending(&mut self) {
         let now = now_unix();
+        let mut changed = false;
         for batch in &mut self.batches {
             if batch.state == SpoolState::Sending {
                 batch.state = SpoolState::Unknown;
@@ -1232,8 +1334,11 @@ impl TrafficReporter {
                 }
                 batch.attempts = batch.attempts.saturating_add(1);
                 batch.next_attempt_unix = now.saturating_add(retry_backoff_secs(batch.attempts));
-                self.spool_dirty = true;
+                changed = true;
             }
+        }
+        if changed {
+            self.mark_spool_dirty();
         }
     }
 
@@ -1255,23 +1360,32 @@ impl TrafficReporter {
             batch.unknown_since_unix = 0;
         }
         batch.next_attempt_unix = 0;
-        self.spool_dirty = true;
+        self.mark_spool_dirty();
     }
 
     /// Apply the HTTP outcome by batch id; runs under the reporter lock after
-    /// the network call has finished.
-    fn apply_outcome(&mut self, outcome: &OutgoingBatch, result: Result<(), TrafficReportError>) {
+    /// the network call has finished. Returns true when the outcome signals a
+    /// panel-wide transient failure (429/connect failure or 5xx/unknown) and
+    /// the caller must stop the current pass, so a failure storm cannot
+    /// amplify into one request per backlog batch. Permanent rejections and
+    /// successes keep draining.
+    fn apply_outcome(
+        &mut self,
+        outcome: &OutgoingBatch,
+        result: Result<(), TrafficReportError>,
+    ) -> bool {
         let Some(index) = self
             .batches
             .iter()
             .position(|batch| batch.batch_id == outcome.batch_id)
         else {
-            return;
+            return false;
         };
         match result {
             Ok(()) => {
                 self.batches.remove(index);
-                self.spool_dirty = true;
+                self.mark_spool_dirty();
+                false
             }
             Err(error) if error.permanent => {
                 tracing::error!(
@@ -1282,7 +1396,8 @@ impl TrafficReporter {
                     "panel permanently rejected traffic batch; dropping it"
                 );
                 self.batches.remove(index);
-                self.spool_dirty = true;
+                self.mark_spool_dirty();
+                false
             }
             Err(error) if error.definitely_not_sent => {
                 let batch = &mut self.batches[index];
@@ -1297,7 +1412,7 @@ impl TrafficReporter {
                 batch.attempts = batch.attempts.saturating_add(1);
                 let backoff = retry_backoff_secs(batch.attempts);
                 batch.next_attempt_unix = now_unix().saturating_add(backoff);
-                self.spool_dirty = true;
+                self.mark_spool_dirty();
                 warn!(
                     batch = %outcome.batch_id,
                     bytes = outcome.total,
@@ -1306,6 +1421,7 @@ impl TrafficReporter {
                     retry_in_secs = backoff,
                     "panel traffic push was not delivered; keeping it for retry"
                 );
+                true
             }
             Err(error) => {
                 if self.idempotency {
@@ -1314,7 +1430,7 @@ impl TrafficReporter {
                     batch.attempts = batch.attempts.saturating_add(1);
                     let backoff = retry_backoff_secs(batch.attempts);
                     batch.next_attempt_unix = now_unix().saturating_add(backoff);
-                    self.spool_dirty = true;
+                    self.mark_spool_dirty();
                     warn!(
                         batch = %outcome.batch_id,
                         bytes = outcome.total,
@@ -1323,6 +1439,7 @@ impl TrafficReporter {
                         retry_in_secs = backoff,
                         "panel traffic push outcome is unknown; retrying with the same batch id"
                     );
+                    true
                 } else {
                     tracing::error!(
                         batch = %outcome.batch_id,
@@ -1332,7 +1449,10 @@ impl TrafficReporter {
                         "panel traffic push outcome is unknown; dropping the batch to avoid double billing"
                     );
                     self.batches.remove(index);
-                    self.spool_dirty = true;
+                    self.mark_spool_dirty();
+                    // The batch is gone, but a 5xx still means the panel is
+                    // unhealthy: stop the pass instead of walking the backlog.
+                    true
                 }
             }
         }
@@ -1361,10 +1481,11 @@ async fn deliver_traffic(traffic: &Mutex<TrafficReporter>) {
 /// The reporter lock is held only to enqueue/pick a batch and to apply the
 /// outcome. `deliver_lock` keeps the report loop, poll loop and shutdown drain
 /// from sending the same batch twice; acquiring it is deadline-bounded too so a
-/// slow report send cannot stall shutdown. At most
-/// `MAX_SEND_BATCHES_PER_ROUND` requests are issued per call; retryable
-/// failures wait on `next_attempt_unix`. A request cut by the deadline is
-/// applied as an unknown outcome, so a batch is never left `Sending`.
+/// slow report send cannot stall shutdown. Healthy panels drain the whole due
+/// queue (bounded by the deadline); the first retryable failure ends the pass,
+/// so a 429/5xx storm cannot turn one cycle into O(backlog) requests. A request
+/// cut by the deadline is applied as an unknown outcome, so a batch is never
+/// left `Sending`.
 async fn deliver_traffic_until(traffic: &Mutex<TrafficReporter>, deadline: tokio::time::Instant) {
     let deliver_lock = {
         let reporter = traffic.lock().await;
@@ -1373,12 +1494,17 @@ async fn deliver_traffic_until(traffic: &Mutex<TrafficReporter>, deadline: tokio
     let Ok(_single_sender) = tokio::time::timeout_at(deadline, deliver_lock.lock()).await else {
         return;
     };
-    for _ in 0..MAX_SEND_BATCHES_PER_ROUND {
+    // Healthy panels drain every due batch (deadline-bounded), so >4000 users
+    // per window no longer accumulate. The first retryable failure ends the
+    // pass: backoff alone would let the same batch become due again after 2 s
+    // while the pass is still walking a large backlog, amplifying a 429/5xx
+    // storm to O(backlog) requests.
+    loop {
         if tokio::time::Instant::now() >= deadline {
             break;
         }
         let now = now_unix();
-        let (outgoing, writer) = {
+        let (outgoing, writer, spool_generation, spool_required) = {
             let mut reporter = traffic.lock().await;
             reporter.enqueue_pending();
             reporter.merge_not_sent();
@@ -1386,21 +1512,34 @@ async fn deliver_traffic_until(traffic: &Mutex<TrafficReporter>, deadline: tokio
             // Persist Sending (or deletions) before the request leaves so a
             // crash between send and outcome replays the batch id as Unknown.
             reporter.write_spool_if_dirty();
-            (outgoing, reporter.writer.clone())
+            (
+                outgoing,
+                reporter.writer.clone(),
+                reporter.spool_generation,
+                reporter.spool_path.is_some(),
+            )
         };
         let Some(outgoing) = outgoing else {
             break;
         };
-        // Durability barrier: the Sending marker must reach disk before the
-        // request leaves. Otherwise a crash in that window would reload the
-        // batch as NotSent and re-send an already-acknowledged batch under a
-        // new id (duplicate billing without idempotency). If the deadline hits
-        // here the request was never transmitted, so the batch goes back to a
+        // Durability barrier: when a spool is configured, the Sending snapshot
+        // must be acknowledged on disk before the request leaves. `flush` only
+        // waits for the writer to finish; checking the ack covers serialization
+        // and fsync/rename failures. Otherwise a crash would reload the old
+        // snapshot and resend an already-acknowledged batch under a new id
+        // (duplicate billing without idempotency). If the deadline hits here
+        // the request was never transmitted, so the batch goes back to a
         // retryable state instead of "unknown".
         if tokio::time::timeout_at(deadline, writer.flush())
             .await
             .is_err()
         {
+            let mut reporter = traffic.lock().await;
+            reporter.abandon_send(&outgoing);
+            reporter.write_spool_if_dirty();
+            break;
+        }
+        if spool_required && !writer.acked_at_least(spool_generation) {
             let mut reporter = traffic.lock().await;
             reporter.abandon_send(&outgoing);
             reporter.write_spool_if_dirty();
@@ -1424,8 +1563,11 @@ async fn deliver_traffic_until(traffic: &Mutex<TrafficReporter>, deadline: tokio
             }),
         };
         let mut reporter = traffic.lock().await;
-        reporter.apply_outcome(&outgoing, result);
+        let stop_pass = reporter.apply_outcome(&outgoing, result);
         reporter.write_spool_if_dirty();
+        if stop_pass {
+            break;
+        }
     }
 }
 
@@ -2039,10 +2181,19 @@ async fn cert_loop(
             () = sleep(Duration::from_secs(interval)) => {}
             () = cancel.cancelled() => break,
         }
-        match tls.reload_if_changed() {
-            Ok(true) => info!("TLS certificate reloaded"),
-            Ok(false) => {}
-            Err(error) => warn!(error = %error, "TLS certificate reload failed"),
+        // Certificate reads and X.509 parsing are blocking work; keep them off
+        // the async workers. Cancelling the loop abandons the wait, while the
+        // short blocking job finishes in the background.
+        let tls_reload = tls.clone();
+        let reload = tokio::select! {
+            result = tokio::task::spawn_blocking(move || tls_reload.reload_if_changed()) => result,
+            () = cancel.cancelled() => break,
+        };
+        match reload {
+            Ok(Ok(true)) => info!("TLS certificate reloaded"),
+            Ok(Ok(false)) => {}
+            Ok(Err(error)) => warn!(error = %error, "TLS certificate reload failed"),
+            Err(error) => warn!(error = %error, "TLS certificate reload task failed"),
         }
 
         let info = node_info.load_full();
@@ -2055,8 +2206,15 @@ async fn cert_loop(
         if settings.cert_file.trim().is_empty() {
             continue;
         }
-        match crate::acme::certificate_days_left(&settings.cert_file) {
-            Ok(days) if days <= 14 => {
+        let cert_file = settings.cert_file.clone();
+        let days_left = tokio::select! {
+            result = tokio::task::spawn_blocking(move || {
+                crate::acme::certificate_days_left(&cert_file)
+            }) => result,
+            () = cancel.cancelled() => break,
+        };
+        match days_left {
+            Ok(Ok(days)) if days <= 14 => {
                 let today = unix_day();
                 if last_alert_day != today {
                     last_alert_day = today;
@@ -2080,10 +2238,13 @@ async fn cert_loop(
                     }
                 }
             }
-            Ok(_) => {}
-            Err(error) => {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => {
                 // 尚未签发或 cert_mode 无本地文件时会出现，降为 debug 避免噪声。
                 tracing::debug!(error = %error, "check certificate expiry failed");
+            }
+            Err(error) => {
+                tracing::debug!(error = %error, "check certificate expiry task failed");
             }
         }
     }
@@ -2326,6 +2487,30 @@ mod tests {
         }
     }
 
+    /// Best-effort temporary path cleanup so a failed assertion cannot leave
+    /// spool files or blocker directories behind on the shared host.
+    struct TestPathGuard(Vec<PathBuf>);
+
+    impl Drop for TestPathGuard {
+        fn drop(&mut self) {
+            for path in &self.0 {
+                if path.is_dir() {
+                    let _ = fs::remove_dir_all(path);
+                } else {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
+    }
+
+    fn snapshot_job(path: &std::path::Path, generation: u64, batches: &[SpoolBatch]) -> SpoolJob {
+        SpoolJob::Write {
+            path: path.to_path_buf(),
+            generation,
+            snapshot: Arc::from(batches.to_vec()),
+        }
+    }
+
     fn report_error(definitely_not_sent: bool, permanent: bool) -> TrafficReportError {
         TrafficReportError {
             definitely_not_sent,
@@ -2545,6 +2730,46 @@ mod tests {
     }
 
     #[test]
+    fn apply_outcome_reports_whether_to_stop_the_pass() {
+        // Success: the batch is cleared and the pass keeps draining.
+        let mut reporter = TrafficReporter::new(test_client(), true, "");
+        reporter.batches = vec![test_batch("ok", 1, SpoolState::NotSent)];
+        let outgoing = reporter.take_next_outgoing(now_unix()).expect("batch");
+        assert!(!reporter.apply_outcome(&outgoing, Ok(())));
+        assert!(reporter.batches.is_empty());
+
+        // Permanent 4xx: the batch is dropped, but the panel is responsive.
+        let mut reporter = TrafficReporter::new(test_client(), true, "");
+        reporter.batches = vec![test_batch("bad", 1, SpoolState::NotSent)];
+        let outgoing = reporter.take_next_outgoing(now_unix()).expect("batch");
+        assert!(!reporter.apply_outcome(&outgoing, Err(report_error(false, true))));
+        assert!(reporter.batches.is_empty());
+
+        // 429 / connection failure: retained with backoff and the pass stops.
+        let mut reporter = TrafficReporter::new(test_client(), true, "");
+        reporter.batches = vec![test_batch("retry", 1, SpoolState::NotSent)];
+        let outgoing = reporter.take_next_outgoing(now_unix()).expect("batch");
+        assert!(reporter.apply_outcome(&outgoing, Err(report_error(true, false))));
+        assert_eq!(reporter.batches[0].state, SpoolState::NotSent);
+        assert!(reporter.batches[0].next_attempt_unix > now_unix());
+
+        // 5xx/unknown with idempotency: retained as Unknown and the pass stops.
+        let mut reporter = TrafficReporter::new(test_client(), true, "");
+        reporter.batches = vec![test_batch("unknown-idem", 1, SpoolState::NotSent)];
+        let outgoing = reporter.take_next_outgoing(now_unix()).expect("batch");
+        assert!(reporter.apply_outcome(&outgoing, Err(report_error(false, false))));
+        assert_eq!(reporter.batches[0].state, SpoolState::Unknown);
+
+        // 5xx/unknown without idempotency: dropped to avoid double billing,
+        // but the pass still stops because the panel is unhealthy.
+        let mut reporter = TrafficReporter::new(test_client(), false, "");
+        reporter.batches = vec![test_batch("unknown-drop", 1, SpoolState::NotSent)];
+        let outgoing = reporter.take_next_outgoing(now_unix()).expect("batch");
+        assert!(reporter.apply_outcome(&outgoing, Err(report_error(false, false))));
+        assert!(reporter.batches.is_empty());
+    }
+
+    #[test]
     fn spool_format_stays_version_compatible() {
         let batches = vec![test_batch("a", 1, SpoolState::Unknown)];
         let bytes = serde_json::to_vec(&SpoolFileRef {
@@ -2570,16 +2795,8 @@ mod tests {
         let writer = SpoolWriter::new();
         let baseline = test_spool_writes().lock().get(&path).copied().unwrap_or(0);
         let batches = vec![test_batch("a", 1, SpoolState::NotSent)];
-        for _ in 0..50 {
-            let bytes = serde_json::to_vec(&SpoolFileRef {
-                version: SPOOL_VERSION,
-                batches: &batches,
-            })
-            .unwrap();
-            writer.submit(SpoolJob::Write {
-                path: path.clone(),
-                bytes,
-            });
+        for generation in 1..=50 {
+            writer.submit(snapshot_job(&path, generation, &batches));
         }
         writer.flush().await;
         let writes = test_spool_writes().lock().get(&path).copied().unwrap_or(0) - baseline;
@@ -2587,6 +2804,33 @@ mod tests {
         assert!(writes < 50, "writes must be coalesced, got {writes}");
         let stored: SpoolFile = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(stored.batches.len(), 1);
+        assert_eq!(stored.batches[0].batch_id, "a");
+        let _ = fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn spool_write_failure_keeps_dirty_and_retries() {
+        let path = temp_spool_path("retry");
+        let temporary = path.with_extension("tmp");
+        let _guard = TestPathGuard(vec![path.clone(), temporary.clone()]);
+        fs::create_dir(&temporary).unwrap();
+        let mut reporter = TrafficReporter::new(test_client(), true, path.to_str().unwrap());
+        reporter.batches = vec![test_batch("a", 1, SpoolState::NotSent)];
+        reporter.write_spool();
+        reporter.writer.flush().await;
+        assert!(
+            reporter.spool_dirty,
+            "a failed write must not clear spool_dirty"
+        );
+        assert!(!path.exists());
+
+        fs::remove_dir(&temporary).unwrap();
+        reporter.write_spool_if_dirty();
+        reporter.writer.flush().await;
+        // Dirty clears lazily once the writer acknowledges the snapshot.
+        reporter.write_spool_if_dirty();
+        assert!(!reporter.spool_dirty);
+        let stored: SpoolFile = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(stored.batches[0].batch_id, "a");
         let _ = fs::remove_file(path);
     }
@@ -2600,10 +2844,8 @@ mod tests {
         let temporary = path.with_extension("tmp");
         fs::create_dir(&temporary).unwrap();
         let writer = SpoolWriter::new();
-        writer.submit(SpoolJob::Write {
-            path: path.clone(),
-            bytes: b"new-state".to_vec(),
-        });
+        let batches = vec![test_batch("new", 1, SpoolState::NotSent)];
+        writer.submit(snapshot_job(&path, 1, &batches));
         writer.flush().await;
         assert_eq!(
             fs::read(&path).unwrap(),
@@ -2621,10 +2863,8 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let path = temp_spool_path("mode");
         let writer = SpoolWriter::new();
-        writer.submit(SpoolJob::Write {
-            path: path.clone(),
-            bytes: b"{}".to_vec(),
-        });
+        let batches = vec![test_batch("mode", 1, SpoolState::NotSent)];
+        writer.submit(snapshot_job(&path, 1, &batches));
         writer.flush().await;
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "spool must be private");
@@ -2632,7 +2872,10 @@ mod tests {
             !path.with_extension("tmp").exists(),
             "temp file must be renamed away"
         );
-        writer.submit(SpoolJob::Delete { path: path.clone() });
+        writer.submit(SpoolJob::Delete {
+            path: path.clone(),
+            generation: 2,
+        });
         writer.flush().await;
         assert!(!path.exists());
     }
@@ -3023,6 +3266,183 @@ mod tests {
             serde_json::json!([15, 27]),
             "the request body must carry the sum of both NotSent batches"
         );
+    }
+
+    #[tokio::test]
+    async fn delivery_drains_five_thousand_users_in_one_pass() {
+        let panel = spawn_mock_panel(true).await;
+        let mut reporter = TrafficReporter::new(panel_client_for(panel.addr, 30), true, "");
+        for uid in 0..5000 {
+            reporter.add(uid, 1, 2);
+        }
+        let traffic = Arc::new(Mutex::new(reporter));
+
+        deliver_traffic_until(
+            &traffic,
+            tokio::time::Instant::now() + Duration::from_secs(30),
+        )
+        .await;
+
+        {
+            let reporter = traffic.lock().await;
+            assert!(reporter.pending.is_empty());
+            assert!(
+                reporter.batches.is_empty(),
+                "10 batches from 5000 users must drain in one pass"
+            );
+        }
+        assert_eq!(
+            panel.hits.load(AtomicOrdering::SeqCst),
+            10,
+            "the old 8-batch cap would leave 2 batches queued"
+        );
+        let bodies = panel.bodies.lock();
+        assert_eq!(bodies.len(), 10);
+        let mut users = HashSet::new();
+        for body in bodies.iter() {
+            let json: serde_json::Value = serde_json::from_slice(body).unwrap();
+            for key in json.as_object().unwrap().keys() {
+                users.insert(key.parse::<i32>().unwrap());
+            }
+        }
+        assert_eq!(users.len(), 5000, "all users must be reported exactly once");
+    }
+
+    #[tokio::test]
+    async fn delivery_stops_after_first_retryable_failure_with_large_backlog() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicU64::new(0));
+        let fail = Arc::new(AtomicBool::new(true));
+        let server_hits = hits.clone();
+        let server_fail = fail.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let hits = server_hits.clone();
+                let fail = server_fail.clone();
+                tokio::spawn(async move {
+                    let mut buffer = [0u8; 8192];
+                    let _ = socket.read(&mut buffer).await;
+                    hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let status = if fail.load(std::sync::atomic::Ordering::SeqCst) {
+                        "429 Too Many Requests"
+                    } else {
+                        "204 No Content"
+                    };
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+
+        let mut reporter = TrafficReporter::new(panel_client_for(addr, 30), true, "");
+        for uid in 0..5000 {
+            reporter.add(uid, 1, 2);
+        }
+        let traffic = Arc::new(Mutex::new(reporter));
+
+        deliver_traffic_until(
+            &traffic,
+            tokio::time::Instant::now() + Duration::from_secs(30),
+        )
+        .await;
+        {
+            let reporter = traffic.lock().await;
+            assert!(reporter.pending.is_empty());
+            assert_eq!(
+                reporter.batches.len(),
+                10,
+                "the 429 pass must stop after the first failed batch"
+            );
+            assert!(
+                reporter
+                    .batches
+                    .iter()
+                    .all(|batch| batch.state == SpoolState::NotSent),
+                "failed and untouched batches stay retryable"
+            );
+            assert!(
+                reporter.batches[0].next_attempt_unix > now_unix(),
+                "the failed batch must carry a retry backoff"
+            );
+        }
+        assert_eq!(
+            hits.load(AtomicOrdering::SeqCst),
+            1,
+            "a retryable failure must end the pass instead of walking the backlog"
+        );
+
+        // Panel recovers: the next pass drains the backlog, including the
+        // previously failed batch once its backoff has elapsed.
+        fail.store(false, AtomicOrdering::SeqCst);
+        {
+            let mut reporter = traffic.lock().await;
+            for batch in &mut reporter.batches {
+                batch.next_attempt_unix = 0;
+            }
+        }
+        deliver_traffic_until(
+            &traffic,
+            tokio::time::Instant::now() + Duration::from_secs(30),
+        )
+        .await;
+        assert!(traffic.lock().await.batches.is_empty());
+        assert_eq!(hits.load(AtomicOrdering::SeqCst), 11);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn spool_write_failure_blocks_the_send() {
+        let panel = spawn_mock_panel(true).await;
+        let path = temp_spool_path("send-barrier");
+        let temporary = path.with_extension("tmp");
+        let _guard = TestPathGuard(vec![path.clone(), temporary.clone()]);
+        fs::create_dir(&temporary).unwrap();
+
+        let mut reporter = TrafficReporter::new(
+            panel_client_for(panel.addr, 5),
+            true,
+            path.to_str().unwrap(),
+        );
+        reporter.batches = vec![test_batch("b1", 1, SpoolState::NotSent)];
+        let traffic = Arc::new(Mutex::new(reporter));
+
+        deliver_traffic_until(
+            &traffic,
+            tokio::time::Instant::now() + Duration::from_secs(5),
+        )
+        .await;
+        {
+            let reporter = traffic.lock().await;
+            assert_eq!(
+                panel.hits.load(AtomicOrdering::SeqCst),
+                0,
+                "a batch whose Sending snapshot failed to reach disk must not be sent"
+            );
+            assert_eq!(reporter.batches.len(), 1);
+            assert_eq!(reporter.batches[0].state, SpoolState::NotSent);
+            assert_eq!(
+                reporter.batches[0].next_attempt_unix, 0,
+                "an abandoned send must remain immediately retryable"
+            );
+            assert!(reporter.spool_dirty, "failed spool state must stay dirty");
+        }
+
+        fs::remove_dir(&temporary).unwrap();
+        deliver_traffic_until(
+            &traffic,
+            tokio::time::Instant::now() + Duration::from_secs(5),
+        )
+        .await;
+        assert!(traffic.lock().await.batches.is_empty());
+        assert_eq!(panel.hits.load(AtomicOrdering::SeqCst), 1);
     }
 
     #[test]

@@ -1,0 +1,7 @@
+   Compiling v2node-rust v0.2.4 (D:\wxmuma\v2node-rust)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 12.24s
+
+real	0m12.299s
+user	0m0.015s
+sys	0m0.000s
+EXIT=0

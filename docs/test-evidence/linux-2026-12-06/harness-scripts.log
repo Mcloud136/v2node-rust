@@ -1,0 +1,1154 @@
+# TEST-ONLY harness scripts for Linux acceptance 2026-12-06; no real credentials; generated UUIDs at runtime.
+===== t1_client.py =====
+#!/usr/bin/env python3
+"""T1 (AUD-001) client: WS upgrade, send invalid 22+ B VLESS header, never send Close,
+measure time until the server closes the TCP connection."""
+import argparse
+import base64
+import os
+import socket
+import struct
+import sys
+import time
+
+
+def ws_handshake(sock, host):
+    key = base64.b64encode(os.urandom(16)).decode()
+    req = (
+        f"GET /cdn-api HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\n"
+        f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
+        f"Sec-WebSocket-Version: 13\r\n\r\n"
+    )
+    sock.sendall(req.encode())
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = sock.recv(1024)
+        if not chunk:
+            raise SystemExit("T1_FAIL: closed during WS handshake")
+        data += chunk
+    status = data.split(b"\r\n", 1)[0].decode(errors="replace")
+    if "101" not in status:
+        raise SystemExit(f"T1_FAIL: handshake status {status}")
+
+
+def client_frame(payload: bytes) -> bytes:
+    mask = os.urandom(4)
+    header = bytearray([0x82])  # FIN + binary
+    n = len(payload)
+    if n < 126:
+        header.append(0x80 | n)
+    else:
+        header.append(0x80 | 126)
+        header += struct.pack(">H", n)
+    header += mask
+    masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+    return bytes(header) + masked
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, required=True)
+    ap.add_argument("--host", required=True)
+    ap.add_argument("--uuid", required=True)
+    args = ap.parse_args()
+
+    uuid = bytes.fromhex(args.uuid.replace("-", ""))
+    if len(uuid) != 16:
+        raise SystemExit("T1_FAIL: bad uuid")
+    # version=1 (invalid), uuid, optlen=0, cmd=1, port=0, atyp=1, 127.0.0.1
+    payload = bytes([1]) + uuid + bytes([0, 1]) + struct.pack(">H", 0) + bytes([1, 127, 0, 0, 1])
+
+    sock = socket.create_connection(("127.0.0.1", args.port), timeout=5)
+    sock.settimeout(8)
+    ws_handshake(sock, args.host)
+
+    start = time.monotonic()
+    sock.sendall(client_frame(payload))
+    closed = False
+    try:
+        while True:
+            chunk = sock.recv(4096)
+            if not chunk:
+                closed = True
+                break
+    except socket.timeout:
+        pass
+    elapsed_ms = (time.monotonic() - start) * 1000.0
+    sock.close()
+    print(f"T1_CLOSE_MS={elapsed_ms:.1f} closed={closed}")
+    if not closed:
+        raise SystemExit("T1_FAIL: server did not close the TCP connection")
+    if elapsed_ms >= 1000:
+        raise SystemExit(f"T1_FAIL: close took {elapsed_ms:.1f} ms (expected <1000)")
+    print("T1_PASS")
+
+
+if __name__ == "__main__":
+    main()
+
+===== t1_harness.sh =====
+#!/bin/bash
+# T1 (AUD-001) harness: real node process + mock panel, invalid VLESS version, no Close.
+set -euo pipefail
+DIR=/tmp/v2node-t1
+SRC=/opt/v2node-rust-acceptance-2026-12-06/patched
+BIN=$SRC/target/debug
+PORT=20031
+PANEL=28085
+HOST=example.com
+UUID=$(python3 -c 'import uuid; print(uuid.uuid4())')
+rm -rf "$DIR"
+mkdir -p "$DIR"
+
+cat > "$DIR/config.json" <<EOF
+{
+  "Log": {"Level": "debug", "Output": "$DIR/node.log", "Access": "none", "Ansi": false},
+  "Nodes": [
+    {"ApiHost": "http://127.0.0.1:$PANEL", "NodeID": 1, "ApiKey": "test-only", "Timeout": 5, "RetryCount": 0}
+  ],
+  "PprofPort": 0,
+  "Runtime": {
+    "ConfigWatchIntervalSecs": 1,
+    "PanelConnectTimeoutSecs": 3,
+    "PanelRequestTimeoutSecs": 5,
+    "PanelRetryCount": 0,
+    "PanelRetryBackoffMs": 100,
+    "DefaultPullIntervalSecs": 2,
+    "DefaultPushIntervalSecs": 2,
+    "WsHandshakeTimeoutSecs": 4,
+    "WsMaxHeaderBytes": 8192,
+    "WsEarlyDataMaxBytes": 2048,
+    "WsHeartbeatSecs": 0,
+    "ConnectionIdleTimeoutSecs": 120,
+    "DrainTimeoutSecs": 10,
+    "TcpConnectTimeoutSecs": 5,
+    "UdpIdleTimeoutSecs": 60,
+    "RelayBufferSize": 32768,
+    "AllowPrivateTargets": true,
+    "TlsHandshakeTimeoutSecs": 4,
+    "TlsMinVersion": "1.2",
+    "TlsMaxVersion": "1.3",
+    "TlsAlpn": ["http/1.1"],
+    "CertReloadIntervalSecs": 5
+  },
+  "Acme": {
+    "DirectoryUrl": "https://acme-staging-v02.api.letsencrypt.org/directory",
+    "Email": "",
+    "AccountDir": "$DIR/acme",
+    "Http01Bind": "127.0.0.1:5002",
+    "RenewBeforeDays": 30,
+    "RenewCheckIntervalSecs": 86400,
+    "DnsProvider": "",
+    "DnsEnv": {}
+  }
+}
+EOF
+
+cat > "$DIR/state.json" <<EOF
+{
+  "etag": "1",
+  "node": {
+    "listen_ip": "127.0.0.1",
+    "server_port": $PORT,
+    "network": "ws",
+    "network_settings": {"path": "/cdn-api", "headers": {"Host": "$HOST"}},
+    "protocol": "vless",
+    "tls": 1,
+    "tls_settings": {"server_name": "$HOST", "cert_mode": "none"},
+    "flow": "",
+    "encryption": "",
+    "trusted_x_forwarded_for": ["X-Forwarded-For"],
+    "base_config": {"push_interval": 2, "pull_interval": 2, "node_report_min_traffic": 0, "device_online_min_traffic": 0},
+    "routes": []
+  },
+  "users": {"users": [{"id": 1, "uuid": "$UUID", "speed_limit": 0, "device_limit": 0}]},
+  "alive": {"alive": {}}
+}
+EOF
+
+python3 "$SRC/tests/mock_panel.py" --state "$DIR/state.json" --port "$PANEL" --dir "$DIR" > "$DIR/mock.out" 2>&1 &
+MOCK_PID=$!
+cleanup() {
+  kill "${NODE_PID:-0}" "$MOCK_PID" 2>/dev/null || true
+  wait "${NODE_PID:-0}" 2>/dev/null || true
+  wait "$MOCK_PID" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+for _ in $(seq 1 50); do
+  curl -s --max-time 1 "http://127.0.0.1:$PANEL/api/v2/server/config" >/dev/null 2>&1 && break
+  sleep 0.1
+done
+
+"$BIN/v2node-rust" --config "$DIR/config.json" > "$DIR/node.out" 2>&1 &
+NODE_PID=$!
+for _ in $(seq 1 60); do
+  grep -q "listener started" "$DIR/node.log" 2>/dev/null && break
+  sleep 0.2
+done
+grep -q "listener started" "$DIR/node.log" || { echo "T1_FAIL: listener did not start"; exit 1; }
+
+python3 /tmp/v2node-t1-setup/t1_client.py --port "$PORT" --host "$HOST" --uuid "$UUID" | tee "$DIR/t1.out"
+sleep 0.3
+EST=$(ss -tn state established "( sport = :$PORT )" | tail -n +2 | wc -l)
+echo "T1_ESTABLISHED_AFTER_CLOSE=$EST"
+grep -q "unsupported VLESS version 1" "$DIR/node.log" && echo "T1_LOG_INVALID_VERSION=present"
+grep -q "connection closed with error" "$DIR/node.log" && echo "T1_LOG_CLOSE=present"
+if grep -q "T1_PASS" "$DIR/t1.out" && [ "$EST" -eq 0 ]; then
+  echo "T1_HARNESS_PASS"
+else
+  echo "T1_HARNESS_FAIL"
+  exit 1
+fi
+
+===== t2_client.py =====
+#!/usr/bin/env python3
+"""T2 (AUD-002) traffic generator: N real WS+VLESS TCP sessions through the Rust node
+to a local echo origin. Each UUID gets upload+download counters."""
+import argparse
+import asyncio
+import base64
+import json
+import os
+import struct
+import sys
+
+
+def client_frame(payload: bytes) -> bytes:
+    mask = os.urandom(4)
+    header = bytearray([0x82])
+    n = len(payload)
+    if n < 126:
+        header.append(0x80 | n)
+    elif n < 65536:
+        header.append(0x80 | 126)
+        header += struct.pack(">H", n)
+    else:
+        header.append(0x80 | 127)
+        header += struct.pack(">Q", n)
+    header += mask
+    masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+    return bytes(header) + masked
+
+
+def vless_header(uuid_hex: str, port: int, payload: bytes) -> bytes:
+    uuid = bytes.fromhex(uuid_hex.replace("-", ""))
+    return (
+        bytes([0]) + uuid + bytes([0]) + bytes([1]) + struct.pack(">H", port)
+        + bytes([1, 127, 0, 0, 1]) + payload
+    )
+
+
+async def handle_echo(reader, writer):
+    try:
+        while True:
+            data = await reader.read(65536)
+            if not data:
+                break
+            writer.write(data)
+            await writer.drain()
+    except Exception:
+        pass
+    finally:
+        writer.close()
+
+
+async def one_session(sem, uuid, node_port, host, echo_port, payload, stats):
+    async with sem:
+        writer = None
+        try:
+            reader, writer = await asyncio.open_connection("127.0.0.1", node_port)
+            key = base64.b64encode(os.urandom(16)).decode()
+            req = (
+                f"GET /cdn-api HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\n"
+                f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
+                f"Sec-WebSocket-Version: 13\r\n\r\n"
+            )
+            writer.write(req.encode())
+            await writer.drain()
+            head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=8)
+            if b" 101 " not in head:
+                raise RuntimeError("handshake not 101")
+            writer.write(client_frame(vless_header(uuid, echo_port, payload)))
+            await writer.drain()
+            got = 0
+            while got < len(payload):
+                chunk = await asyncio.wait_for(reader.read(8192), timeout=8)
+                if not chunk:
+                    break
+                got += len(chunk)
+            if got < len(payload):
+                raise RuntimeError(f"short echo {got}")
+            stats["ok"] += 1
+        except Exception as exc:  # noqa: BLE001 - harness reports every failure
+            stats["fail"] += 1
+            if len(stats["errors"]) < 5:
+                stats["errors"].append(f"{uuid}: {exc!r}"[:180])
+        finally:
+            if writer is not None:
+                writer.close()
+                try:
+                    await asyncio.wait_for(writer.wait_closed(), timeout=2)
+                except Exception:
+                    pass
+
+
+async def main_async(args):
+    with open(args.state, encoding="utf-8") as handle:
+        state = json.load(handle)
+    uuids = [u["uuid"] for u in state["users"]["users"]]
+    if args.count and args.count < len(uuids):
+        uuids = uuids[: args.count]
+    echo_server = await asyncio.start_server(handle_echo, "127.0.0.1", 0)
+    echo_port = echo_server.sockets[0].getsockname()[1]
+    sem = asyncio.Semaphore(args.concurrency)
+    stats = {"ok": 0, "fail": 0, "errors": []}
+    payload = b"x" * args.payload
+    tasks = [
+        one_session(sem, uuid, args.port, args.host, echo_port, payload, stats)
+        for uuid in uuids
+    ]
+    await asyncio.gather(*tasks)
+    echo_server.close()
+    await echo_server.wait_closed()
+    print(
+        f"T2_TRAFFIC sessions={len(uuids)} ok={stats['ok']} fail={stats['fail']} "
+        f"echo_port={echo_port}"
+    )
+    for err in stats["errors"]:
+        print("T2_ERROR", err)
+    if stats["fail"]:
+        sys.exit(1)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--state", required=True)
+    ap.add_argument("--port", type=int, required=True)
+    ap.add_argument("--host", required=True)
+    ap.add_argument("--count", type=int, default=0)
+    ap.add_argument("--concurrency", type=int, default=300)
+    ap.add_argument("--payload", type=int, default=100)
+    args = ap.parse_args()
+    asyncio.run(main_async(args))
+
+
+if __name__ == "__main__":
+    main()
+
+===== t2_harness.sh =====
+#!/bin/bash
+# T2 (AUD-002) real-process harness: 5000 users, healthy drain => 10 pushes in one pass;
+# fail_push_429 => exactly 1 push and NotSent retention; recovery => 10 pushes.
+set -euo pipefail
+DIR=/tmp/v2node-t2
+SRC=/opt/v2node-rust-acceptance-2026-12-06/patched
+BIN=$SRC/target/debug
+PORT=20032
+PANEL=28086
+HOST=example.com
+USERS=5000
+PUSH_INTERVAL=15
+rm -rf "$DIR"
+mkdir -p "$DIR"
+
+python3 - "$DIR/state.json" "$USERS" "$PORT" "$HOST" <<'PY'
+import json, sys, uuid
+path, users, port, host = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+state = {
+    "etag": "1",
+    "node": {
+        "listen_ip": "127.0.0.1", "server_port": port, "network": "ws",
+        "network_settings": {"path": "/cdn-api", "headers": {"Host": host}},
+        "protocol": "vless", "tls": 1,
+        "tls_settings": {"server_name": host, "cert_mode": "none"},
+        "flow": "", "encryption": "",
+        "trusted_x_forwarded_for": ["X-Forwarded-For"],
+        "base_config": {"push_interval": 15, "pull_interval": 2,
+                        "node_report_min_traffic": 0, "device_online_min_traffic": 0},
+        "routes": [],
+    },
+    "users": {"users": [{"id": i + 1, "uuid": str(uuid.uuid4()),
+                          "speed_limit": 0, "device_limit": 0} for i in range(users)]},
+    "alive": {"alive": {}},
+}
+json.dump(state, open(path, "w"), separators=(",", ":"))
+PY
+
+cat > "$DIR/config.json" <<EOF
+{
+  "Log": {"Level": "info", "Output": "$DIR/node.log", "Access": "none", "Ansi": false},
+  "Nodes": [{"ApiHost": "http://127.0.0.1:$PANEL", "NodeID": 1, "ApiKey": "test-only", "Timeout": 5, "RetryCount": 0}],
+  "PprofPort": 0,
+  "Runtime": {
+    "ConfigWatchIntervalSecs": 2,
+    "PanelConnectTimeoutSecs": 3,
+    "PanelRequestTimeoutSecs": 5,
+    "PanelRetryCount": 0,
+    "PanelRetryBackoffMs": 50,
+    "DefaultPullIntervalSecs": 2,
+    "DefaultPushIntervalSecs": $PUSH_INTERVAL,
+    "WsHandshakeTimeoutSecs": 4,
+    "WsMaxHeaderBytes": 8192,
+    "WsEarlyDataMaxBytes": 2048,
+    "WsHeartbeatSecs": 0,
+    "ConnectionIdleTimeoutSecs": 120,
+    "DrainTimeoutSecs": 10,
+    "TcpConnectTimeoutSecs": 5,
+    "UdpIdleTimeoutSecs": 60,
+    "RelayBufferSize": 32768,
+    "AllowPrivateTargets": true,
+    "MaxConnections": 8192,
+    "TrafficSpoolPath": "$DIR/spool.json",
+    "TlsHandshakeTimeoutSecs": 4,
+    "TlsMinVersion": "1.2",
+    "TlsMaxVersion": "1.3",
+    "TlsAlpn": ["http/1.1"],
+    "CertReloadIntervalSecs": 5
+  },
+  "Acme": {
+    "DirectoryUrl": "https://acme-staging-v02.api.letsencrypt.org/directory",
+    "Email": "", "AccountDir": "$DIR/acme", "Http01Bind": "127.0.0.1:5002",
+    "RenewBeforeDays": 30, "RenewCheckIntervalSecs": 86400, "DnsProvider": "", "DnsEnv": {}
+  }
+}
+EOF
+
+python3 "$SRC/tests/mock_panel.py" --state "$DIR/state.json" --port "$PANEL" --dir "$DIR" > "$DIR/mock.out" 2>&1 &
+MOCK_PID=$!
+cleanup() {
+  kill "${NODE_PID:-0}" "$MOCK_PID" 2>/dev/null || true
+  wait "${NODE_PID:-0}" 2>/dev/null || true
+  wait "$MOCK_PID" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+for _ in $(seq 1 50); do
+  curl -s --max-time 1 "http://127.0.0.1:$PANEL/api/v2/server/config" >/dev/null 2>&1 && break
+  sleep 0.1
+done
+
+"$BIN/v2node-rust" --config "$DIR/config.json" > "$DIR/node.out" 2>&1 &
+NODE_PID=$!
+for _ in $(seq 1 100); do
+  grep -q "listener started" "$DIR/node.log" 2>/dev/null && break
+  sleep 0.2
+done
+grep -q "listener started" "$DIR/node.log" || { echo "T2_FAIL: listener did not start"; exit 1; }
+
+count_push() {
+  grep -c "/push " "$DIR/reports.log" 2>/dev/null || true
+}
+wait_pushes() {
+  local target=$1 timeout_s=$2 start
+  start=$(date +%s)
+  while true; do
+    local n
+    n=$(count_push)
+    if [ "$n" -ge "$target" ]; then echo "$n"; return 0; fi
+    if [ $(( $(date +%s) - start )) -ge "$timeout_s" ]; then echo "$n"; return 1; fi
+    sleep 0.5
+  done
+}
+
+echo "##### phase1: healthy drain (expect 10 pushes in one pass)"
+python3 /tmp/v2node-t2-setup/t2_client.py --state "$DIR/state.json" --port "$PORT" --host "$HOST" --count "$USERS" --concurrency 300 | tee "$DIR/wave1.out"
+P1=$(wait_pushes 10 40) || { echo "T2_FAIL: healthy pushes only $P1"; exit 1; }
+sleep 1
+P1_SETTLED=$(count_push)
+BATCH_USERS=$(python3 - "$DIR/reports.log" <<'PY'
+import json, sys
+count = 0
+uids = set()
+with open(sys.argv[1], "rb") as fh:
+    for line in fh:
+        path, _, body = line.partition(b" ")
+        if path.endswith(b"/push"):
+            data = json.loads(body)
+            count += 1
+            uids.update(data.keys())
+print(f"{count} {len(uids)}")
+PY
+)
+echo "T2_PHASE1 pushes=$P1_SETTLED body_batches_users=$BATCH_USERS spool_after=$( [ -f "$DIR/spool.json" ] && echo present || echo absent )"
+
+echo "##### phase2: fail_push_429 (expect exactly 1 push in the failing pass)"
+touch "$DIR/fail_push_429"
+python3 /tmp/v2node-t2-setup/t2_client.py --state "$DIR/state.json" --port "$PORT" --host "$HOST" --count "$USERS" --concurrency 300 | tee "$DIR/wave2.out"
+P2=$(wait_pushes $(( P1_SETTLED + 1 )) 40) || { echo "T2_FAIL: no 429 push observed (n=$P2)"; exit 1; }
+sleep 2
+P2_SETTLED=$(count_push)
+SPOOL_BATCHES=$(python3 - "$DIR/spool.json" <<'PY'
+import json, sys
+try:
+    data = json.load(open(sys.argv[1]))
+except FileNotFoundError:
+    print("absent")
+else:
+    batches = data.get("batches", [])
+    states = sorted({b.get("state") for b in batches})
+    print(f"{len(batches)}:{','.join(states)}")
+PY
+)
+echo "T2_PHASE2 pushes_total=$P2_SETTLED delta=$(( P2_SETTLED - P1_SETTLED )) spool=$SPOOL_BATCHES"
+
+echo "##### phase3: recovery (expect 10 pushes: the retained NotSent backlog)"
+rm -f "$DIR/fail_push_429"
+P3=$(wait_pushes $(( P2_SETTLED + 10 )) 45) || { echo "T2_FAIL: recovery drained only $(( P3 - P2_SETTLED ))"; exit 1; }
+sleep 1
+P3_SETTLED=$(count_push)
+SPOOL_AFTER=$( [ -f "$DIR/spool.json" ] && echo present || echo absent )
+echo "T2_PHASE3 pushes_total=$P3_SETTLED delta=$(( P3_SETTLED - P2_SETTLED )) spool_after=$SPOOL_AFTER"
+echo "T2_PHASE2_429_LINES=$(grep -c '/push .* 429' "$DIR/requests.log" || true)"
+
+if [ "$P1_SETTLED" -eq 10 ] && [ $(( P2_SETTLED - P1_SETTLED )) -eq 1 ] && [ $(( P3_SETTLED - P2_SETTLED )) -eq 10 ] && [ "$SPOOL_BATCHES" = "10:not_sent" ] && [ "$SPOOL_AFTER" = "absent" ]; then
+  echo "T2_HARNESS_PASS"
+else
+  echo "T2_HARNESS_FAIL"
+  exit 1
+fi
+
+===== t3_dns.py =====
+#!/usr/bin/env python3
+"""T3 dummy DNS: drops queries until the answer-flag file exists, then answers A=127.0.0.1."""
+import argparse
+import os
+import socket
+import struct
+
+
+def parse_question(data):
+    i = 12
+    labels = []
+    while i < len(data) and data[i] != 0:
+        length = data[i]
+        labels.append(data[i + 1 : i + 1 + length].decode("latin1"))
+        i += 1 + length
+    i += 1
+    qtype = struct.unpack(">H", data[i : i + 2])[0]
+    end = i + 4
+    return ".".join(labels), qtype, data[12:end], end
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--count", required=True)
+    ap.add_argument("--answer-flag", required=True)
+    args = ap.parse_args()
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(("127.0.0.1", 53))
+    while True:
+        data, addr = sock.recvfrom(4096)
+        if len(data) < 12:
+            continue
+        try:
+            name, qtype, question, _ = parse_question(data)
+        except Exception:
+            continue
+        with open(args.count, "a", encoding="utf-8") as handle:
+            handle.write(f"{name} {qtype}\n")
+        if not os.path.exists(args.answer_flag):
+            continue
+        qid = data[:2]
+        if qtype == 1:
+            answer = b"\xc0\x0c" + struct.pack(">HHIH", 1, 1, 60, 4) + socket.inet_aton("127.0.0.1")
+            ancount = 1
+        else:
+            answer = b""
+            ancount = 0
+        resp = qid + struct.pack(">HHHHH", 0x8180, 1, ancount, 0, 0) + question + answer
+        sock.sendto(resp, addr)
+
+
+if __name__ == "__main__":
+    main()
+
+===== t3_client.py =====
+#!/usr/bin/env python3
+"""T3 traffic: storm of N unique-domain VLESS requests (expect DNS failure),
+or a single release-check domain request through a local echo origin."""
+import argparse
+import asyncio
+import base64
+import os
+import struct
+import sys
+
+
+def client_frame(payload: bytes) -> bytes:
+    mask = os.urandom(4)
+    header = bytearray([0x82])
+    n = len(payload)
+    if n < 126:
+        header.append(0x80 | n)
+    else:
+        header.append(0x80 | 126)
+        header += struct.pack(">H", n)
+    header += mask
+    masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+    return bytes(header) + masked
+
+
+def vless_domain(uuid_hex: str, domain: str, port: int, payload: bytes) -> bytes:
+    uuid = bytes.fromhex(uuid_hex.replace("-", ""))
+    raw = domain.encode()
+    return (
+        bytes([0]) + uuid + bytes([0]) + bytes([1]) + struct.pack(">H", port)
+        + bytes([2, len(raw)]) + raw + payload
+    )
+
+
+async def ws_connect(port, host):
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    key = base64.b64encode(os.urandom(16)).decode()
+    req = (
+        f"GET /cdn-api HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\n"
+        f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
+        f"Sec-WebSocket-Version: 13\r\n\r\n"
+    )
+    writer.write(req.encode())
+    await writer.drain()
+    head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=8)
+    if b" 101 " not in head:
+        raise RuntimeError("handshake not 101")
+    return reader, writer
+
+
+async def storm_one(sem, uuid, node_port, host, idx, origin_port, stats):
+    async with sem:
+        writer = None
+        try:
+            reader, writer = await ws_connect(node_port, host)
+            domain = f"d{idx:05d}.t3.test"
+            writer.write(client_frame(vless_domain(uuid, domain, origin_port, b"ping")))
+            await writer.drain()
+            stats["issued"] += 1
+            deadline = asyncio.get_event_loop().time() + 6
+            while True:
+                if asyncio.get_event_loop().time() > deadline:
+                    break
+                try:
+                    chunk = await asyncio.wait_for(reader.read(1024), timeout=6)
+                except asyncio.TimeoutError:
+                    break
+                if not chunk:
+                    stats["closed"] += 1
+                    break
+        except Exception as exc:  # noqa: BLE001
+            stats["errors"] += 1
+            if len(stats["samples"]) < 3:
+                stats["samples"].append(repr(exc)[:120])
+        finally:
+            if writer is not None:
+                writer.close()
+                try:
+                    await asyncio.wait_for(writer.wait_closed(), timeout=2)
+                except Exception:
+                    pass
+
+
+async def handle_echo(reader, writer):
+    try:
+        while True:
+            data = await reader.read(65536)
+            if not data:
+                break
+            writer.write(data)
+            await writer.drain()
+    except Exception:
+        pass
+    finally:
+        writer.close()
+
+
+async def release_check(args):
+    server = await asyncio.start_server(handle_echo, "127.0.0.1", 0)
+    echo_port = server.sockets[0].getsockname()[1]
+    reader, writer = await ws_connect(args.port, args.host)
+    payload = b"release-check-payload"
+    writer.write(client_frame(vless_domain(args.uuid, args.release_domain, echo_port, payload)))
+    await writer.drain()
+    got = b""
+    try:
+        while len(got) < len(payload):
+            chunk = await asyncio.wait_for(reader.read(4096), timeout=8)
+            if not chunk:
+                break
+            got += chunk
+    except asyncio.TimeoutError:
+        pass
+    writer.close()
+    server.close()
+    await server.wait_closed()
+    ok = payload in got
+    print(f"T3_RELEASE echo_bytes={len(got)} ok={ok}")
+    if not ok:
+        sys.exit(1)
+
+
+async def storm(args):
+    sem = asyncio.Semaphore(args.concurrency)
+    stats = {"issued": 0, "closed": 0, "errors": 0, "samples": []}
+    tasks = [
+        storm_one(sem, args.uuid, args.port, args.host, i, args.origin_port, stats)
+        for i in range(args.count)
+    ]
+    await asyncio.gather(*tasks)
+    print(
+        f"T3_STORM requested={args.count} issued={stats['issued']} "
+        f"closed={stats['closed']} errors={stats['errors']}"
+    )
+    for sample in stats["samples"]:
+        print("T3_SAMPLE", sample)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--mode", choices=["storm", "release"], required=True)
+    ap.add_argument("--port", type=int, required=True)
+    ap.add_argument("--host", required=True)
+    ap.add_argument("--uuid", required=True)
+    ap.add_argument("--count", type=int, default=4096)
+    ap.add_argument("--concurrency", type=int, default=1024)
+    ap.add_argument("--origin-port", type=int, default=21000)
+    ap.add_argument("--release-domain", default="release-check.t3.test")
+    args = ap.parse_args()
+    if args.mode == "storm":
+        asyncio.run(storm(args))
+    else:
+        asyncio.run(release_check(args))
+
+
+if __name__ == "__main__":
+    main()
+
+===== t3_harness.sh =====
+#!/bin/bash
+# T3 (AUD-003) harness: runs inside `unshare -nm` (isolated net + mount namespace).
+# Dummy DNS drops queries (resolv.conf timeout:1/attempts:1); 4096 unique-domain storm;
+# samples node thread count (64 blocking permits cap => workers+~64); then flips DNS to
+# answer mode and proves a fresh lookup completes (permit release / no permanent leak).
+set -euo pipefail
+ulimit -n 65536 || true
+DIR=/tmp/v2node-t3
+SRC=/opt/v2node-rust-acceptance-2026-12-06/patched
+SETUP=/tmp/v2node-t3-setup
+BIN=$SRC/target/debug
+PORT=20033
+PANEL=28087
+HOST=example.com
+UUID=$(python3 -c 'import uuid; print(uuid.uuid4())')
+rm -rf "$DIR"
+mkdir -p "$DIR"
+
+ip link set lo up
+printf 'nameserver 127.0.0.1\noptions timeout:1 attempts:1 ndots:1\n' > "$DIR/resolv.conf"
+mount --bind "$DIR/resolv.conf" /etc/resolv.conf
+
+python3 "$SETUP/t3_dns.py" --count "$DIR/dns.count" --answer-flag "$DIR/dns_answer" > "$DIR/dns.out" 2>&1 &
+DNS_PID=$!
+
+cat > "$DIR/config.json" <<EOF
+{
+  "Log": {"Level": "debug", "Output": "$DIR/node.log", "Access": "none", "Ansi": false},
+  "Nodes": [{"ApiHost": "http://127.0.0.1:$PANEL", "NodeID": 1, "ApiKey": "test-only", "Timeout": 5, "RetryCount": 0}],
+  "PprofPort": 0,
+  "Runtime": {
+    "ConfigWatchIntervalSecs": 2,
+    "PanelConnectTimeoutSecs": 3,
+    "PanelRequestTimeoutSecs": 5,
+    "PanelRetryCount": 0,
+    "PanelRetryBackoffMs": 50,
+    "DefaultPullIntervalSecs": 2,
+    "DefaultPushIntervalSecs": 60,
+    "WsHandshakeTimeoutSecs": 4,
+    "WsMaxHeaderBytes": 8192,
+    "WsEarlyDataMaxBytes": 2048,
+    "WsHeartbeatSecs": 0,
+    "ConnectionIdleTimeoutSecs": 120,
+    "DrainTimeoutSecs": 10,
+    "TcpConnectTimeoutSecs": 5,
+    "UdpIdleTimeoutSecs": 60,
+    "RelayBufferSize": 32768,
+    "AllowPrivateTargets": true,
+    "MaxConnections": 8192,
+    "DnsCacheTtlSecs": 30,
+    "TlsHandshakeTimeoutSecs": 4,
+    "TlsMinVersion": "1.2",
+    "TlsMaxVersion": "1.3",
+    "TlsAlpn": ["http/1.1"],
+    "CertReloadIntervalSecs": 5
+  },
+  "Acme": {
+    "DirectoryUrl": "https://acme-staging-v02.api.letsencrypt.org/directory",
+    "Email": "", "AccountDir": "$DIR/acme", "Http01Bind": "127.0.0.1:5002",
+    "RenewBeforeDays": 30, "RenewCheckIntervalSecs": 86400, "DnsProvider": "", "DnsEnv": {}
+  }
+}
+EOF
+
+cat > "$DIR/state.json" <<EOF
+{
+  "etag": "1",
+  "node": {
+    "listen_ip": "127.0.0.1", "server_port": $PORT, "network": "ws",
+    "network_settings": {"path": "/cdn-api", "headers": {"Host": "$HOST"}},
+    "protocol": "vless", "tls": 1,
+    "tls_settings": {"server_name": "$HOST", "cert_mode": "none"},
+    "flow": "", "encryption": "",
+    "trusted_x_forwarded_for": ["X-Forwarded-For"],
+    "base_config": {"push_interval": 60, "pull_interval": 2, "node_report_min_traffic": 0, "device_online_min_traffic": 0},
+    "routes": []
+  },
+  "users": {"users": [{"id": 1, "uuid": "$UUID", "speed_limit": 0, "device_limit": 0}]},
+  "alive": {"alive": {}}
+}
+EOF
+
+python3 "$SRC/tests/mock_panel.py" --state "$DIR/state.json" --port "$PANEL" --dir "$DIR" > "$DIR/mock.out" 2>&1 &
+MOCK_PID=$!
+
+cleanup() {
+  kill "${SAMPLER_PID:-0}" "${NODE_PID:-0}" "$MOCK_PID" "$DNS_PID" 2>/dev/null || true
+  wait "${NODE_PID:-0}" 2>/dev/null || true
+  wait "$MOCK_PID" 2>/dev/null || true
+  wait "$DNS_PID" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+for _ in $(seq 1 50); do
+  curl -s --max-time 1 "http://127.0.0.1:$PANEL/api/v2/server/config" >/dev/null 2>&1 && break
+  sleep 0.1
+done
+
+"$BIN/v2node-rust" --config "$DIR/config.json" > "$DIR/node.out" 2>&1 &
+NODE_PID=$!
+for _ in $(seq 1 100); do
+  grep -q "listener started" "$DIR/node.log" 2>/dev/null && break
+  sleep 0.2
+done
+grep -q "listener started" "$DIR/node.log" || { echo "T3_FAIL: listener did not start"; exit 1; }
+sleep 1
+
+threads() { awk '/^Threads:/{print $2}' "/proc/$NODE_PID/status"; }
+BASE_THREADS=$(threads)
+echo "T3_BASELINE threads=$BASE_THREADS"
+
+( for _ in $(seq 1 60); do
+    echo "$(date +%s%3N) $(threads)"
+    sleep 0.5
+  done ) > "$DIR/samples.txt" 2>&1 &
+SAMPLER_PID=$!
+
+python3 "$SETUP/t3_client.py" --mode storm --port "$PORT" --host "$HOST" --uuid "$UUID" \
+  --count 4096 --concurrency 1024 --origin-port 21000 | tee "$DIR/storm.out"
+wait "$SAMPLER_PID" 2>/dev/null || true
+SAMPLER_PID=0
+
+PEAK_THREADS=$(awk '{if ($2 > m) m = $2} END {print m+0}' "$DIR/samples.txt")
+echo "T3_PEAK threads=$PEAK_THREADS samples=$(wc -l < "$DIR/samples.txt")"
+echo "T3_DNS_QUERIES=$(wc -l < "$DIR/dns.count")"
+echo "T3_LOOKUP_TIMEOUTS=$(grep -c "DNS lookup timeout" "$DIR/node.log" || true)"
+echo "T3_LOOKUP_ERRORS=$(grep -c "DNS lookup failed" "$DIR/node.log" || true)"
+
+sleep 12
+AFTER_THREADS=$(threads)
+echo "T3_AFTER threads=$AFTER_THREADS"
+
+touch "$DIR/dns_answer"
+python3 "$SETUP/t3_client.py" --mode release --port "$PORT" --host "$HOST" --uuid "$UUID" \
+  --release-domain release-check.t3.test | tee "$DIR/release.out"
+
+THREAD_DELTA=$(( PEAK_THREADS - BASE_THREADS ))
+if grep -q "T3_RELEASE echo_bytes=.* ok=True" "$DIR/release.out" \
+   && [ "$THREAD_DELTA" -le 100 ] && [ "$THREAD_DELTA" -ge 40 ] \
+   && [ "$(wc -l < "$DIR/dns.count")" -ge 64 ]; then
+  echo "T3_HARNESS_PASS"
+else
+  echo "T3_HARNESS_FAIL"
+  exit 1
+fi
+
+===== aud018_harness.sh =====
+#!/bin/bash
+# AUD-018 scheme A: verify TlsSessionResumption=false disables BOTH TLS1.3 tickets and
+# TLS1.2 session-id resumption; =true enables both. Uses openssl s_client -reconnect.
+set -euo pipefail
+DIR=/tmp/v2node-aud018
+SRC=/opt/v2node-rust-acceptance-2026-12-06/patched
+BIN=$SRC/target/debug
+PORT=20034
+PANEL=28088
+HOST=example.com
+UUID=$(python3 -c 'import uuid; print(uuid.uuid4())')
+rm -rf "$DIR"
+mkdir -p "$DIR"
+
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$DIR/key.pem" -out "$DIR/cert.pem" \
+  -days 1 -subj "/CN=$HOST" -addext "subjectAltName=DNS:$HOST" > "$DIR/openssl-req.out" 2>&1
+
+make_config() {
+  local file=$1 resumption=$2
+  cat > "$file" <<EOF
+{
+  "Log": {"Level": "info", "Output": "$DIR/node-$(basename "$file" .json).log", "Access": "none", "Ansi": false},
+  "Nodes": [{"ApiHost": "http://127.0.0.1:$PANEL", "NodeID": 1, "ApiKey": "test-only", "Timeout": 5, "RetryCount": 0}],
+  "PprofPort": 0,
+  "Runtime": {
+    "ConfigWatchIntervalSecs": 2,
+    "PanelConnectTimeoutSecs": 3,
+    "PanelRequestTimeoutSecs": 5,
+    "PanelRetryCount": 0,
+    "PanelRetryBackoffMs": 50,
+    "DefaultPullIntervalSecs": 2,
+    "DefaultPushIntervalSecs": 60,
+    "WsHandshakeTimeoutSecs": 4,
+    "WsMaxHeaderBytes": 8192,
+    "WsEarlyDataMaxBytes": 2048,
+    "WsHeartbeatSecs": 0,
+    "ConnectionIdleTimeoutSecs": 120,
+    "DrainTimeoutSecs": 10,
+    "TcpConnectTimeoutSecs": 5,
+    "UdpIdleTimeoutSecs": 60,
+    "RelayBufferSize": 32768,
+    "AllowPrivateTargets": true,
+    "MaxConnections": 4096,
+    "TlsSessionResumption": $resumption,
+    "TlsHandshakeTimeoutSecs": 4,
+    "TlsMinVersion": "1.2",
+    "TlsMaxVersion": "1.3",
+    "TlsAlpn": ["http/1.1"],
+    "CertReloadIntervalSecs": 2
+  },
+  "Acme": {
+    "DirectoryUrl": "https://acme-staging-v02.api.letsencrypt.org/directory",
+    "Email": "", "AccountDir": "$DIR/acme", "Http01Bind": "127.0.0.1:5002",
+    "RenewBeforeDays": 30, "RenewCheckIntervalSecs": 86400, "DnsProvider": "", "DnsEnv": {}
+  }
+}
+EOF
+}
+make_config "$DIR/config-false.json" false
+make_config "$DIR/config-true.json" true
+
+cat > "$DIR/state.json" <<EOF
+{
+  "etag": "1",
+  "node": {
+    "listen_ip": "127.0.0.1", "server_port": $PORT, "network": "ws",
+    "network_settings": {"path": "/cdn-api", "headers": {"Host": "$HOST"}},
+    "protocol": "vless", "tls": 1,
+    "tls_settings": {"server_name": "$HOST", "cert_mode": "file",
+                     "cert_file": "$DIR/cert.pem", "key_file": "$DIR/key.pem"},
+    "flow": "", "encryption": "",
+    "trusted_x_forwarded_for": ["X-Forwarded-For"],
+    "base_config": {"push_interval": 60, "pull_interval": 2, "node_report_min_traffic": 0, "device_online_min_traffic": 0},
+    "routes": []
+  },
+  "users": {"users": [{"id": 1, "uuid": "$UUID", "speed_limit": 0, "device_limit": 0}]},
+  "alive": {"alive": {}}
+}
+EOF
+
+python3 "$SRC/tests/mock_panel.py" --state "$DIR/state.json" --port "$PANEL" --dir "$DIR" > "$DIR/mock.out" 2>&1 &
+MOCK_PID=$!
+cleanup() {
+  kill "${NODE_PID:-0}" "$MOCK_PID" 2>/dev/null || true
+  wait "${NODE_PID:-0}" 2>/dev/null || true
+  wait "$MOCK_PID" 2>/dev/null || true
+}
+trap cleanup EXIT
+NODE_PID=0
+
+for _ in $(seq 1 50); do
+  curl -s --max-time 1 "http://127.0.0.1:$PANEL/api/v2/server/config" >/dev/null 2>&1 && break
+  sleep 0.1
+done
+
+start_node() {
+  local cfg=$1
+  "$BIN/v2node-rust" --config "$cfg" > "$DIR/node-$(basename "$cfg" .json).out" 2>&1 &
+  NODE_PID=$!
+  for _ in $(seq 1 100); do
+    grep -q "listener started" "$DIR/node-$(basename "$cfg" .json).log" 2>/dev/null && break
+    sleep 0.2
+  done
+  grep -q "listener started" "$DIR/node-$(basename "$cfg" .json).log" || { echo "AUD018_FAIL: listener did not start"; exit 1; }
+  sleep 0.5
+}
+stop_node() {
+  kill "$NODE_PID" 2>/dev/null || true
+  wait "$NODE_PID" 2>/dev/null || true
+  NODE_PID=0
+  sleep 0.5
+}
+
+probe_resumption() {
+  local tag=$1 proto=$2
+  echo | timeout 20 openssl s_client -connect "127.0.0.1:$PORT" -servername "$HOST" \
+    -"$proto" -reconnect > "$DIR/$tag-$proto.out" 2>&1 || true
+  local new reused
+  new=$(grep -c "^New," "$DIR/$tag-$proto.out" || true)
+  reused=$(grep -c "^Reused," "$DIR/$tag-$proto.out" || true)
+  echo "AUD018_${tag}_${proto} new=$new reused=$reused"
+}
+
+echo "##### false: TLS1.2 and TLS1.3 must NOT resume"
+start_node "$DIR/config-false.json"
+probe_resumption false tls1_2
+probe_resumption false tls1_3
+stop_node
+
+echo "##### true: TLS1.2 session-id and TLS1.3 tickets must resume"
+start_node "$DIR/config-true.json"
+probe_resumption true tls1_2
+probe_resumption true tls1_3
+stop_node
+
+===== aud024_harness.sh =====
+#!/bin/bash
+# AUD-024: prove periodic certificate read/parse runs on blocking threads (spawn_blocking),
+# not on the async worker threads. Snapshots the startup worker tids, then straces openat
+# on the cert files during periodic reloads and checks the tids are newly created.
+set -euo pipefail
+DIR=/tmp/v2node-aud024
+SRC=/opt/v2node-rust-acceptance-2026-12-06/patched
+BIN=$SRC/target/debug
+PORT=20035
+PANEL=28089
+HOST=example.com
+UUID=$(python3 -c 'import uuid; print(uuid.uuid4())')
+rm -rf "$DIR"
+mkdir -p "$DIR"
+
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$DIR/key.pem" -out "$DIR/cert.pem" \
+  -days 1 -subj "/CN=$HOST" -addext "subjectAltName=DNS:$HOST" > "$DIR/openssl.out" 2>&1
+
+cat > "$DIR/config.json" <<EOF
+{
+  "Log": {"Level": "info", "Output": "$DIR/node.log", "Access": "none", "Ansi": false},
+  "Nodes": [{"ApiHost": "http://127.0.0.1:$PANEL", "NodeID": 1, "ApiKey": "test-only", "Timeout": 5, "RetryCount": 0}],
+  "PprofPort": 0,
+  "Runtime": {
+    "ConfigWatchIntervalSecs": 2,
+    "PanelConnectTimeoutSecs": 3,
+    "PanelRequestTimeoutSecs": 5,
+    "PanelRetryCount": 0,
+    "PanelRetryBackoffMs": 50,
+    "DefaultPullIntervalSecs": 2,
+    "DefaultPushIntervalSecs": 60,
+    "WsHandshakeTimeoutSecs": 4,
+    "WsMaxHeaderBytes": 8192,
+    "WsEarlyDataMaxBytes": 2048,
+    "WsHeartbeatSecs": 0,
+    "ConnectionIdleTimeoutSecs": 120,
+    "DrainTimeoutSecs": 10,
+    "TcpConnectTimeoutSecs": 5,
+    "UdpIdleTimeoutSecs": 60,
+    "RelayBufferSize": 32768,
+    "AllowPrivateTargets": true,
+    "MaxConnections": 4096,
+    "TlsSessionResumption": false,
+    "TlsHandshakeTimeoutSecs": 4,
+    "TlsMinVersion": "1.2",
+    "TlsMaxVersion": "1.3",
+    "TlsAlpn": ["http/1.1"],
+    "CertReloadIntervalSecs": 1
+  },
+  "Acme": {
+    "DirectoryUrl": "https://acme-staging-v02.api.letsencrypt.org/directory",
+    "Email": "", "AccountDir": "$DIR/acme", "Http01Bind": "127.0.0.1:5002",
+    "RenewBeforeDays": 30, "RenewCheckIntervalSecs": 86400, "DnsProvider": "", "DnsEnv": {}
+  }
+}
+EOF
+
+cat > "$DIR/state.json" <<EOF
+{
+  "etag": "1",
+  "node": {
+    "listen_ip": "127.0.0.1", "server_port": $PORT, "network": "ws",
+    "network_settings": {"path": "/cdn-api", "headers": {"Host": "$HOST"}},
+    "protocol": "vless", "tls": 1,
+    "tls_settings": {"server_name": "$HOST", "cert_mode": "file",
+                     "cert_file": "$DIR/cert.pem", "key_file": "$DIR/key.pem"},
+    "flow": "", "encryption": "",
+    "trusted_x_forwarded_for": ["X-Forwarded-For"],
+    "base_config": {"push_interval": 60, "pull_interval": 2, "node_report_min_traffic": 0, "device_online_min_traffic": 0},
+    "routes": []
+  },
+  "users": {"users": [{"id": 1, "uuid": "$UUID", "speed_limit": 0, "device_limit": 0}]},
+  "alive": {"alive": {}}
+}
+EOF
+
+python3 "$SRC/tests/mock_panel.py" --state "$DIR/state.json" --port "$PANEL" --dir "$DIR" > "$DIR/mock.out" 2>&1 &
+MOCK_PID=$!
+cleanup() {
+  for p in "${STRACE_PID:-}" "${NODE_PID:-}" "$MOCK_PID"; do
+    [ -n "$p" ] && [ "$p" != 0 ] && kill "$p" 2>/dev/null || true
+  done
+  [ -n "${NODE_PID:-}" ] && [ "$NODE_PID" != 0 ] && wait "$NODE_PID" 2>/dev/null || true
+  wait "$MOCK_PID" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+for _ in $(seq 1 50); do
+  curl -s --max-time 1 "http://127.0.0.1:$PANEL/api/v2/server/config" >/dev/null 2>&1 && break
+  sleep 0.1
+done
+
+"$BIN/v2node-rust" --config "$DIR/config.json" > "$DIR/node.out" 2>&1 &
+NODE_PID=$!
+for _ in $(seq 1 80); do
+  ss -ltn | grep -q ":$PORT " && break
+  sleep 0.25
+done
+ss -ltn | grep -q ":$PORT " || { echo "AUD024_FAIL: listener did not start"; exit 1; }
+
+ls "/proc/$NODE_PID/task" | sort -n > "$DIR/tids-baseline.txt"
+echo "AUD024_BASELINE_TIDS=$(wc -l < "$DIR/tids-baseline.txt")"
+
+sleep 1.5
+timeout 8 strace -f -tt -e trace=openat -p "$NODE_PID" -o "$DIR/trace.log" || true
+STRACE_PID=0
+
+CERT_TIDS=$(grep -E "cert\.pem|key\.pem" "$DIR/trace.log" | awk '{print $1}' | sort -n | uniq)
+echo "AUD024_CERT_TIDS=$(echo "$CERT_TIDS" | tr '\n' ' ')"
+CERT_OPENS=$(grep -cE "cert\.pem|key\.pem" "$DIR/trace.log" || true)
+echo "AUD024_CERT_OPENS=$CERT_OPENS"
+
+echo "$CERT_TIDS" > "$DIR/cert-tids.txt"
+python3 - "$NODE_PID" "$DIR/cert-tids.txt" "$DIR/tids-baseline.txt" <<'PY2'
+import os, sys
+pid, cert_file, baseline_file = sys.argv[1], sys.argv[2], sys.argv[3]
+def starttime(tid):
+    with open(f"/proc/{pid}/task/{tid}/stat") as fh:
+        fields = fh.read().split()
+    return int(fields[21])  # starttime, clock ticks since boot
+tids = [t for t in os.listdir(f"/proc/{pid}/task") if t.isdigit()]
+st = {t: starttime(t) for t in tids}
+mn = min(st.values())
+early = sorted((t for t, v in st.items() if v - mn <= 2), key=int)
+cert_tids = [t for t in open(cert_file).read().split()]
+print(f"AUD024_EARLY_THREADS={len(early)} (main+workers expected 33): min_start={mn}")
+for tid in cert_tids:
+    delta = st.get(tid, -1) - mn if tid in st else -1
+    kind = "blocking-on-demand" if delta > 2 else "startup-worker"
+    print(f"AUD024_CERT_TID={tid} start_delta_ticks={delta} class={kind}")
+blocking = all((st.get(t, -1) - mn) > 2 for t in cert_tids if t in st)
+print(f"AUD024_CLASSIFICATION={'blocking' if blocking else 'worker'}")
+sys.exit(0 if blocking else 3)
+PY2
+CLASSIFY_EXIT=$?
+echo "AUD024_CLASSIFY_EXIT=$CLASSIFY_EXIT"
+
+echo "AUD024_RELOADS=$(grep -c "TLS certificate reload" "$DIR/node.log" || true)"
+if [ "$CERT_OPENS" -ge 4 ] && [ "$CLASSIFY_EXIT" -eq 0 ]; then
+  echo "AUD024_HARNESS_PASS"
+else
+  echo "AUD024_HARNESS_FAIL"
+  exit 1
+fi
+

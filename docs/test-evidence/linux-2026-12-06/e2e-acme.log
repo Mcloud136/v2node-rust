@@ -1,0 +1,11 @@
+PROBE_OK mode=tcp port=45669 early=false bytes=6 roundtrips=1 hold_seconds=0 elapsed_ms=116
+UDP_ECHO_PORT 55994
+UDP_ECHO_RECV 9 from 127.0.0.1:33284
+PROBE_OK mode=udp port=55994 early=false bytes=9 roundtrips=1 hold_seconds=0 elapsed_ms=108
+PROBE_OK mode=tcp port=35573 early=false bytes=5 roundtrips=1 hold_seconds=0 elapsed_ms=99
+ACME_E2E_PASS pid=1726630 http_cert=2063 dns_cert=2067 cf_calls=3
+
+real	0m8.416s
+user	0m1.242s
+sys	0m0.916s
+EXIT=0

@@ -53,6 +53,7 @@ const WS_INTERNAL_BUFFER: usize = 16 * 1024;
 /// serialize one file write per failed accept.
 static ACCEPT_LOG: LogLimiter = LogLimiter::new(Duration::from_secs(5));
 static LIMIT_LOG: LogLimiter = LogLimiter::new(Duration::from_secs(5));
+static XFF_LOG: LogLimiter = LogLimiter::new(Duration::from_secs(5));
 
 #[derive(Clone)]
 pub struct ListenerConfig {
@@ -319,6 +320,15 @@ where
     );
     let result = vless::serve(io, early, client_ip, context).await;
     let mut pump = pump;
+    // A failed pre-auth handshake has no business tail to drain: give the pump
+    // a short Close window, then cancel it so unauthenticated connections do
+    // not hold a global permit for `drain_timeout` seconds. Successful
+    // connections keep the WS half-close drain semantics below.
+    if result.is_err() {
+        let _ = tokio::time::timeout(Duration::from_millis(250), &mut pump).await;
+        pump.abort();
+        return result;
+    }
     // The pump task already bounds its own half-close drain; this outer wait is
     // a final guard against a stuck dialect peer.
     let pump_deadline = config.drain_timeout + Duration::from_secs(1);
@@ -724,16 +734,28 @@ fn apply_trusted_xff(headers: &HeaderMap, trusted: &[String], peer_ip: IpAddr) -
         let first = value.split(',').next().unwrap_or("").trim();
         return first.parse::<IpAddr>().unwrap_or(peer_ip);
     }
-    if headers.contains_key("x-forwarded-for") {
-        if trusted.is_empty() {
-            warn!(
-                "received X-Forwarded-For but trusted_x_forwarded_for is not configured; ignoring"
-            );
-        } else {
-            warn!("ignored potentially forged X-Forwarded-For");
-        }
-    }
+    warn_untrusted_xff(headers, trusted, &XFF_LOG);
     peer_ip
+}
+
+/// Emit at most one X-Forwarded-For warning per limiter window. The header is
+/// client-controlled, so an unthrottled warning turns every handshake into a
+/// synchronous log write.
+fn warn_untrusted_xff(headers: &HeaderMap, trusted: &[String], limiter: &LogLimiter) {
+    if !headers.contains_key("x-forwarded-for") {
+        return;
+    }
+    let Some(suppressed) = limiter.allow() else {
+        return;
+    };
+    if trusted.is_empty() {
+        warn!(
+            suppressed,
+            "received X-Forwarded-For but trusted_x_forwarded_for is not configured; ignoring"
+        );
+    } else {
+        warn!(suppressed, "ignored potentially forged X-Forwarded-For");
+    }
 }
 
 fn decode_early_data(raw: &str, max: usize) -> Result<Option<Vec<u8>>> {
@@ -984,6 +1006,162 @@ mod tests {
             apply_trusted_xff(&headers, &trusted, "127.0.0.1".parse().unwrap()),
             "198.51.100.9".parse::<IpAddr>().unwrap()
         );
+    }
+
+    #[test]
+    fn xff_warning_is_rate_limited_but_first_line_is_kept() {
+        use std::sync::{Arc as StdArc, Mutex as StdMutex};
+        use tracing::field::{Field, Visit};
+        use tracing::{Event, Subscriber};
+        use tracing_subscriber::layer::{Context as LayerContext, Layer, SubscriberExt};
+
+        #[derive(Default)]
+        struct Captured {
+            lines: StdMutex<Vec<(String, Option<u64>)>>,
+        }
+
+        struct Capture(StdArc<Captured>);
+
+        #[derive(Default)]
+        struct Fields {
+            message: String,
+            suppressed: Option<u64>,
+        }
+
+        impl Visit for Fields {
+            fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    self.message = format!("{value:?}");
+                }
+            }
+
+            fn record_u64(&mut self, field: &Field, value: u64) {
+                if field.name() == "suppressed" {
+                    self.suppressed = Some(value);
+                }
+            }
+        }
+
+        impl<S: Subscriber> Layer<S> for Capture {
+            fn on_event(&self, event: &Event<'_>, _context: LayerContext<'_, S>) {
+                let mut fields = Fields::default();
+                event.record(&mut fields);
+                self.0
+                    .lines
+                    .lock()
+                    .unwrap()
+                    .push((fields.message, fields.suppressed));
+            }
+        }
+
+        let captured = StdArc::new(Captured::default());
+        let subscriber = tracing_subscriber::registry().with(Capture(captured.clone()));
+        // A 200 ms window leaves ample margin against scheduler jitter on a
+        // shared Windows host while still keeping the test fast.
+        let limiter = LogLimiter::new(Duration::from_millis(200));
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.7"));
+        tracing::subscriber::with_default(subscriber, || {
+            warn_untrusted_xff(&headers, &[], &limiter);
+            warn_untrusted_xff(&headers, &[], &limiter);
+            warn_untrusted_xff(&headers, &["X-Forwarded-For".to_owned()], &limiter);
+            assert_eq!(
+                captured.lines.lock().unwrap().len(),
+                1,
+                "only the first warning in the window may be emitted"
+            );
+            std::thread::sleep(Duration::from_millis(450));
+            warn_untrusted_xff(&headers, &[], &limiter);
+            let lines = captured.lines.lock().unwrap();
+            assert_eq!(lines.len(), 2);
+            assert_eq!(lines[0].1, Some(0), "the first line must not be dropped");
+            assert_eq!(
+                lines[1].1,
+                Some(2),
+                "both suppressed lines must be counted in the next window"
+            );
+        });
+    }
+
+    #[tokio::test]
+    async fn invalid_vless_header_releases_the_connection_before_drain_timeout() {
+        let uuid = Uuid::new_v4();
+        let manager = TlsManager::new();
+        let node = node_fixture();
+        manager.apply_node(&node, &runtime()).unwrap();
+        let mut config = ListenerConfig::from_node(&node, &runtime(), &manager, None).unwrap();
+        let limit = Arc::new(ConnectionLimiter::new(8));
+        config.connection_limit = Some(limit.clone());
+        let cancel = CancellationToken::new();
+        let listener = NodeListener::start(
+            Arc::new(config),
+            vless_context(uuid),
+            cancel.clone(),
+            TaskTracker::new(),
+        )
+        .await
+        .unwrap();
+        let addr = listener.local_addr;
+
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let key = base64::engine::general_purpose::STANDARD.encode([7u8; 16]);
+        let request = format!(
+            "GET /cdn-api HTTP/1.1\r\nHost: example.com\r\nUpgrade: websocket\r\n\
+             Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n\
+             Sec-WebSocket-Version: 13\r\n\r\n"
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        let mut buffer = [0u8; 1024];
+        loop {
+            let read = stream.read(&mut buffer).await.unwrap();
+            assert!(read > 0, "server closed before the WS upgrade");
+            response.extend_from_slice(&buffer[..read]);
+            if response.windows(4).any(|window| window == b"\r\n\r\n") {
+                break;
+            }
+        }
+        assert!(
+            String::from_utf8_lossy(&response).starts_with("HTTP/1.1 101"),
+            "unexpected handshake response: {}",
+            String::from_utf8_lossy(&response)
+        );
+
+        // Masked binary frame with an invalid VLESS version byte. The client
+        // never sends a WS Close afterwards, so only the error-path abort can
+        // release the connection before `DrainTimeoutSecs`.
+        let payload = [1u8; 22];
+        let mask = [0x11u8, 0x22, 0x33, 0x44];
+        let mut frame = vec![0x82, 0x80 | payload.len() as u8];
+        frame.extend_from_slice(&mask);
+        for (index, byte) in payload.iter().enumerate() {
+            frame.push(byte ^ mask[index % mask.len()]);
+        }
+        stream.write_all(&frame).await.unwrap();
+
+        let closed = tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                match stream.read(&mut buffer).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+        })
+        .await;
+        assert!(
+            closed.is_ok(),
+            "failed VLESS handshake must not wait for the 10 s drain"
+        );
+
+        let released = tokio::time::timeout(Duration::from_secs(1), async {
+            while limit.active() != 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(released.is_ok(), "connection permit must be released");
+        cancel.cancel();
+        listener.wait().await;
     }
 
     #[test]

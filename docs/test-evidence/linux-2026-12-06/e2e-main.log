@@ -1,0 +1,13 @@
+PROBE_OK mode=tcp port=33541 early=false bytes=5 roundtrips=1 hold_seconds=0 elapsed_ms=5
+PROBE_OK mode=tcp port=34099 early=true bytes=5 roundtrips=1 hold_seconds=0 elapsed_ms=2
+UDP_ECHO_PORT 36451
+UDP_ECHO_RECV 4 from 127.0.0.1:36476
+PROBE_OK mode=udp port=36451 early=false bytes=4 roundtrips=1 hold_seconds=0 elapsed_ms=2
+PROBE_OK mode=tcp port=42833 early=false bytes=3 roundtrips=1 hold_seconds=0 elapsed_ms=4
+PROBE_OK mode=tcp port=44403 early=false bytes=7 roundtrips=1 hold_seconds=0 elapsed_ms=3
+E2E_PASS pid=1724332 requests=20 reports=4
+
+real	0m9.806s
+user	0m0.288s
+sys	0m0.478s
+E2E_EXIT=0

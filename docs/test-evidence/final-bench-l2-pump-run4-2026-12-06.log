@@ -1,0 +1,14 @@
+    Finished `release` profile [optimized] target(s) in 0.21s
+     Running `target\release\examples\bench_l2_pump.exe`
+C0e / L2 component benchmark - DuplexStream, no network IO
+payload=1 MiB  duplex_cap=65536B  rounds=5  concurrency=8
+------------------------------------------------------------------------------------
+W7  handshake median               350.3 us
+W9  1 MiB single session            0.54 ms     1863.6 MiB/s
+------------------------------------------------------------------------------------
+W10 worker scaling (8 concurrent x 1 MiB, median of 5)
+   1 workers      7.19 ms    1113.4 MiB/s  speedup  1.00x
+   2 workers      3.81 ms    2099.9 MiB/s  speedup  1.89x
+   4 workers      2.24 ms    3564.4 MiB/s  speedup  3.20x
+   8 workers      1.90 ms    4201.0 MiB/s  speedup  3.77x
+EXIT=0

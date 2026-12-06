@@ -1,0 +1,9 @@
+BILLING_OK accepted=1 bytes=20000
+RESILIENCE_E2E_DNS_PASS elapsed_ms=565
+RESILIENCE_E2E_DNS_MODE: iptables
+RESILIENCE_E2E_PASS dns=pass dir=/tmp/v2node-e2e-resilience
+
+real	0m12.151s
+user	0m0.936s
+sys	0m1.044s
+EXIT=0
