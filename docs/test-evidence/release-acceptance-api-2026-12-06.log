@@ -1,0 +1,42 @@
+== release fields
+id = 470987214
+tag_name = v0.2.5
+name = v0.2.5
+draft = False
+prerelease = False
+created_at = 2026-12-06T07:22:50Z
+published_at = 2026-12-06T07:27:37Z
+target_commitish = 387d87626274aa2121e268c78119cde511c11694
+html_url = https://github.com/Mcloud136/v2node-rust/releases/tag/v0.2.5
+== assets (API digest)
+SHA256SUMS 280 sha256:41552decc6597d3ea1c5a086895521e2e30a975034e0a63de2a412123a9f01f8 uploaded https://github.com/Mcloud136/v2node-rust/releases/download/v0.2.5/SHA256SUMS
+v2node-rust 11880728 sha256:30935e5ece2dc8eb2b6530202238bf77ebb26c9ea97289992b6fddb3f627a4aa uploaded https://github.com/Mcloud136/v2node-rust/releases/download/v0.2.5/v2node-rust
+v2node-rust-evidence-2026-12-06.tar.gz 184823 sha256:60b9ca7cb7374c6f7dcf641f18cb99215ae04d60e8a6e20edfd8c0e46ef3b7ee uploaded https://github.com/Mcloud136/v2node-rust/releases/download/v0.2.5/v2node-rust-evidence-2026-12-06.tar.gz
+v2node-rust-linux-amd64.tar.gz 10417998 sha256:98aa7b39124aa5beaa894c3a1540be882f8ad18977b3402a4c0457b80c026e07 uploaded https://github.com/Mcloud136/v2node-rust/releases/download/v0.2.5/v2node-rust-linux-amd64.tar.gz
+== body checks
+body_chars= 3351 body_utf8_bytes= 5005
+absolute_links= 3
+ link: https://github.com/Mcloud136/v2node-rust/blob/v0.2.5/docs/runbooks/deploy-0.2.5.md
+ link: https://github.com/Mcloud136/v2node-rust/blob/v0.2.5/docs/test-evidence/final-acceptance-2026-12-06.md
+ link: https://github.com/Mcloud136/v2node-rust/blob/v0.2.5/docs/test-evidence/linux-final-2026-12-06.md
+evidence_sha_in_body= True
+tar_sha_in_body= True
+binary_sha_in_body= True
+upgrade_note_in_body= True
+sensitive_hits= 0
+== CI run
+id = 47622425854
+name = Rust
+head_sha = 387d87626274aa2121e268c78119cde511c11694
+head_branch = main
+event = push
+status = completed
+conclusion = success
+run_attempt = 1
+created_at = 2026-12-06T07:21:03Z
+updated_at = 2026-12-06T07:24:42Z
+html_url = https://github.com/Mcloud136/v2node-rust/actions/runs/47622425854
+== CI jobs
+strict-report completed success 2026-12-06T07:21:05Z 2026-12-06T07:21:24Z
+bench-observe completed success 2026-12-06T07:21:05Z 2026-12-06T07:24:42Z
+quality completed success 2026-12-06T07:21:05Z 2026-12-06T07:21:52Z

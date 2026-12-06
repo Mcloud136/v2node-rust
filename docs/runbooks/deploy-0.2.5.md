@@ -73,10 +73,18 @@ sudo -E bash script/install.sh 0.2.5
 sudo v2node-rust update 0.2.5
 ```
 
-### 2.2 本地 tarball（离线/灰度）
+### 2.2 本地 tarball / 目录（离线/灰度）
+
+> 实测（2026-12-06）：`install.sh --local` 只接受二进制或**解包目录**，不接受 tar.gz。
 
 ```bash
-sudo bash script/install.sh --local /path/to/v2node-rust-linux-amd64.tar.gz
+# 1) 先解包
+mkdir -p /tmp/v2node-0.2.5
+tar -xzf /path/to/v2node-rust-linux-amd64.tar.gz -C /tmp/v2node-0.2.5
+
+# 2) 从解包目录安装；仅当节点已启用 xhttp-gateway 时追加 --with-gateway
+sudo bash script/install.sh --local /tmp/v2node-0.2.5
+# sudo bash script/install.sh --local /tmp/v2node-0.2.5 --with-gateway
 ```
 
 本地目录安装（包含 `v2node-rust`、`gen_x25519`、`vless_probe`、`xhttp_gateway`）：

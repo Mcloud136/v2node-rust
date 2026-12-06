@@ -1,0 +1,32 @@
+== date
+Sun Dec  6 08:01:03 UTC 2026
+== local report sha256
+a0875a70b20b331389c0970de803694f59e6e8928ca824515eace564f979c98e *docs/test-evidence/release-acceptance-0.2.5.md
+== delete old asset 840038437 http
+204
+== upload http
+201
+== upload response
+id = 840039956
+name = release-acceptance-0.2.5.md
+size = 11797
+state = uploaded
+digest = sha256:a0875a70b20b331389c0970de803694f59e6e8928ca824515eace564f979c98e
+browser_download_url = https://github.com/Mcloud136/v2node-rust/releases/download/v0.2.5/release-acceptance-0.2.5.md
+message=
+== downloaded report sha256
+a97de1068524cd70f2127bda72a3755e02a617fd6cf8458aa1a20fe6b9300440
+== byte_identical
+NO
+== final verification (cache-busted, 2026-12-06T08:0x UTC)
+api_asset_download_sha256: a0875a70b20b331389c0970de803694f59e6e8928ca824515eace564f979c98e
+browser_url_cachebusted_sha256: a0875a70b20b331389c0970de803694f59e6e8928ca824515eace564f979c98e
+byte_identical_final: YES
+note: 首次 browser URL 回下载命中旧资产 CDN 缓存（返回首传 a97de1…）；使用 API octet-stream 与 ?ts= 缓存穿透后与最终上传 digest 一致。
+== third pass (final)
+delete_prev_http=204
+upload_http=201
+asset_id=840042822
+local_sha256=97990dc1eef0edc356155aebccc5db6df9b8508c6be194a2ac4bccfe58b95f2a
+downloaded_sha256=97990dc1eef0edc356155aebccc5db6df9b8508c6be194a2ac4bccfe58b95f2a
+byte_identical_final: YES

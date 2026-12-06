@@ -1,0 +1,20 @@
+== date
+Sun Dec  6 07:57:51 UTC 2026
+== HEAD
+387d87626274aa2121e268c78119cde511c11694
+== origin/main
+387d87626274aa2121e268c78119cde511c11694
+== ls-remote tag
+84122705ea81fdef56820c02a95bb3ddf38c4407	refs/tags/v0.2.5
+387d87626274aa2121e268c78119cde511c11694	refs/tags/v0.2.5^{}
+== tag object
+tag
+tag 84122705ea81fdef56820c02a95bb3ddf38c4407 狗木马 2026-12-06 15:22:50 +0800 v0.2.5
+== commit
+387d87626274aa2121e268c78119cde511c11694 2026-12-06 15:14:38 +0800 chore(release): prepare v0.2.5
+== status
+?? dist/
+?? docs/test-evidence/release-acceptance-state-2026-12-06.log
+?? get-packet.html
+== diff stat
+0

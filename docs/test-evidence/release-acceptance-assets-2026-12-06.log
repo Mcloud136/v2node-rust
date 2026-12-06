@@ -1,0 +1,61 @@
+== date
+Sun Dec  6 07:59:11 UTC 2026
+== dist hashes
+41552decc6597d3ea1c5a086895521e2e30a975034e0a63de2a412123a9f01f8 *dist/SHA256SUMS
+30935e5ece2dc8eb2b6530202238bf77ebb26c9ea97289992b6fddb3f627a4aa *dist/v2node-rust
+98aa7b39124aa5beaa894c3a1540be882f8ad18977b3402a4c0457b80c026e07 *dist/v2node-rust-linux-amd64.tar.gz
+60b9ca7cb7374c6f7dcf641f18cb99215ae04d60e8a6e20edfd8c0e46ef3b7ee *dist/v2node-rust-evidence-2026-12-06.tar.gz
+== downloaded hashes
+41552decc6597d3ea1c5a086895521e2e30a975034e0a63de2a412123a9f01f8 */tmp/v2node-rel-0.2.5/SHA256SUMS
+30935e5ece2dc8eb2b6530202238bf77ebb26c9ea97289992b6fddb3f627a4aa */tmp/v2node-rel-0.2.5/v2node-rust
+98aa7b39124aa5beaa894c3a1540be882f8ad18977b3402a4c0457b80c026e07 */tmp/v2node-rel-0.2.5/v2node-rust-linux-amd64.tar.gz
+60b9ca7cb7374c6f7dcf641f18cb99215ae04d60e8a6e20edfd8c0e46ef3b7ee */tmp/v2node-rel-0.2.5/v2node-rust-evidence-2026-12-06.tar.gz
+== SHA256SUMS check (downloaded)
+v2node-rust-linux-amd64.tar.gz: OK
+v2node-rust: OK
+v2node-rust-evidence-2026-12-06.tar.gz: OK
+== binary tar contents
+v2node-rust
+gen_x25519
+vless_probe
+xhttp_gateway
+config.example.json
+== evidence archive entries
+76
+docs/audit/2026-12-06-release-review.md
+docs/test-evidence/final-acceptance-2026-12-06.md
+docs/test-evidence/linux-final-2026-12-06.md
+docs/test-evidence/audit-028/config-oversize.json
+docs/test-evidence/linux-2026-12-06/harness-scripts.log
+docs/release-notes-0.2.5.md
+docs/runbooks/deploy-0.2.5.md
+== forbidden paths
+NONE
+== source archive
+12fab1cb1168449182aad7730c9a75a735adcfc4fd13f924aa22c9eca2a7632b */tmp/v2node-rel-0.2.5/v0.2.5-source.tar.gz
+version = "0.2.5"
+== source archive required files
+v2node-rust-0.2.5/Cargo.toml
+v2node-rust-0.2.5/docs/audit/2026-12-06-followup-review.md
+v2node-rust-0.2.5/docs/audit/2026-12-06-implementation-report.md
+v2node-rust-0.2.5/docs/audit/2026-12-06-patch-review.md
+v2node-rust-0.2.5/docs/audit/2026-12-06-performance-audit-review.md
+v2node-rust-0.2.5/docs/audit/2026-12-06-performance-audit.md
+v2node-rust-0.2.5/docs/audit/2026-12-06-release-review.md
+v2node-rust-0.2.5/docs/release-notes-0.2.5.md
+v2node-rust-0.2.5/docs/runbooks/deploy-0.2.5.md
+v2node-rust-0.2.5/docs/test-evidence/final-acceptance-2026-12-06.md
+v2node-rust-0.2.5/docs/test-evidence/linux-2026-12-06/harness-scripts.log
+v2node-rust-0.2.5/docs/test-evidence/linux-final-2026-12-06.md
+== source vs tag blobs
+MATCH Cargo.toml
+MATCH src/node.rs
+MATCH docs/release-notes-0.2.5.md
+MATCH docs/runbooks/deploy-0.2.5.md
+MATCH docs/test-evidence/final-acceptance-2026-12-06.md
+MATCH docs/test-evidence/linux-final-2026-12-06.md
+MATCH docs/test-evidence/linux-2026-12-06/harness-scripts.log
+MATCH docs/audit/2026-12-06-performance-audit.md
+== evidence sensitive scan (downloaded)
+NO_SENSITIVE
+UUID_SCAN_DONE
