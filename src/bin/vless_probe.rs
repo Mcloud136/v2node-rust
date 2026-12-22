@@ -181,16 +181,25 @@ async fn main() -> Result<()> {
     if args.early && args.encryption.is_some() {
         bail!("--early with --encryption is not supported by this probe");
     }
-    let (app, pumps) = if let Some(encryption) = &args.encryption {
+    let (mut app_reader, app_writer, pumps) = if let Some(encryption) = &args.encryption {
         let (ws_app, ws_pump) = ws_to_io(ws, 65536);
         let config = encryption::ClientEncryptionConfig::parse(encryption)?;
-        let (plain, enc_pump) = encryption::client_handshake(ws_app, &config).await?;
-        (plain, vec![ws_pump, enc_pump])
+        let plain = encryption::client_handshake(ws_app, &config).await?;
+        let (reader, writer) = tokio::io::split(plain);
+        (
+            AppReader::Encrypted(reader),
+            AppWriter::Encrypted(writer),
+            vec![ws_pump],
+        )
     } else {
         let (app, ws_pump) = ws_to_io(ws, 65536);
-        (app, vec![ws_pump])
+        let (reader, writer) = tokio::io::split(app);
+        (
+            AppReader::Plain(reader),
+            AppWriter::Plain(writer),
+            vec![ws_pump],
+        )
     };
-    let (mut app_reader, app_writer) = tokio::io::split(app);
     let mut app_writer = Some(app_writer);
     let writer_task = if args.encryption.is_some() || !args.early {
         let mut writer = app_writer
@@ -350,6 +359,67 @@ impl ServerCertVerifier for NoVerify {
         rustls::crypto::aws_lc_rs::default_provider()
             .signature_verification_algorithms
             .supported_schemes()
+    }
+}
+
+type PlainReader = tokio::io::ReadHalf<DuplexStream>;
+type PlainWriter = tokio::io::WriteHalf<DuplexStream>;
+type EncReader = tokio::io::ReadHalf<encryption::EncryptedStream<DuplexStream>>;
+type EncWriter = tokio::io::WriteHalf<encryption::EncryptedStream<DuplexStream>>;
+
+enum AppReader {
+    Plain(PlainReader),
+    Encrypted(EncReader),
+}
+
+enum AppWriter {
+    Plain(PlainWriter),
+    Encrypted(EncWriter),
+}
+
+impl AsyncRead for AppReader {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Self::Plain(inner) => AsyncRead::poll_read(std::pin::Pin::new(inner), cx, buf),
+            Self::Encrypted(inner) => AsyncRead::poll_read(std::pin::Pin::new(inner), cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for AppWriter {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        match self.get_mut() {
+            Self::Plain(inner) => AsyncWrite::poll_write(std::pin::Pin::new(inner), cx, buf),
+            Self::Encrypted(inner) => AsyncWrite::poll_write(std::pin::Pin::new(inner), cx, buf),
+        }
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Self::Plain(inner) => AsyncWrite::poll_flush(std::pin::Pin::new(inner), cx),
+            Self::Encrypted(inner) => AsyncWrite::poll_flush(std::pin::Pin::new(inner), cx),
+        }
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Self::Plain(inner) => AsyncWrite::poll_shutdown(std::pin::Pin::new(inner), cx),
+            Self::Encrypted(inner) => AsyncWrite::poll_shutdown(std::pin::Pin::new(inner), cx),
+        }
     }
 }
 

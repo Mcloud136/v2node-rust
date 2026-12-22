@@ -67,13 +67,11 @@ async fn handshake_over_tcp(server: ServerCfg, client: ClientCfg) -> Result<Dura
     let (client_io, server_io) = tcp_pair().await?;
     let task = tokio::spawn(async move { server.handshake(server_io).await });
     let start = Instant::now();
-    let (client_app, client_pump) = client_handshake(client_io, client.as_ref()).await?;
-    let (server_app, server_pump) = task.await??;
+    let client_app = client_handshake(client_io, client.as_ref()).await?;
+    let server_app = task.await??;
     let elapsed = start.elapsed();
     drop(client_app);
     drop(server_app);
-    client_pump.abort();
-    server_pump.abort();
     Ok(elapsed)
 }
 
@@ -84,8 +82,8 @@ async fn transfer_over_tcp(
 ) -> Result<Duration> {
     let (client_io, server_io) = tcp_pair().await?;
     let task = tokio::spawn(async move { server.handshake(server_io).await });
-    let (client_app, client_pump) = client_handshake(client_io, client.as_ref()).await?;
-    let (server_app, server_pump) = task.await??;
+    let client_app = client_handshake(client_io, client.as_ref()).await?;
+    let server_app = task.await??;
     let (_client_reader, mut client_writer) = tokio::io::split(client_app);
     let (mut server_reader, _server_writer) = tokio::io::split(server_app);
     let mut received = vec![0u8; payload.len()];
@@ -97,8 +95,6 @@ async fn transfer_over_tcp(
     written.context("client write")?;
     read.context("server read")?;
     let elapsed = start.elapsed();
-    client_pump.abort();
-    server_pump.abort();
     Ok(elapsed)
 }
 

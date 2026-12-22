@@ -100,8 +100,10 @@ async fn main() -> Result<()> {
     let mut connector = HttpConnector::new();
     connector.enforce_http(false);
     connector.set_connect_timeout(Some(Duration::from_secs(5)));
+    connector.set_nodelay(true);
     let client: Client<HttpConnector, ProxyBody> = Client::builder(TokioExecutor::new())
         .http2_only(true)
+        .http2_adaptive_window(true)
         .build(connector);
     let upstream = Arc::new(upstream);
 
@@ -132,6 +134,7 @@ async fn main() -> Result<()> {
         let client = client.clone();
         let upstream = upstream.clone();
         let marker = marker.clone();
+        let _ = stream.set_nodelay(true);
         tokio::spawn(async move {
             let tls_stream =
                 match tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
@@ -157,6 +160,7 @@ async fn main() -> Result<()> {
                 handle(request, client.clone(), upstream.clone(), marker.clone())
             });
             if let Err(error) = http2::Builder::new(TokioExecutor::new())
+                .adaptive_window(true)
                 .serve_connection(TokioIo::new(tls_stream), service)
                 .await
             {
@@ -352,12 +356,58 @@ fn load_tls(cert_path: &PathBuf, key_path: &PathBuf) -> Result<ServerConfig> {
     let key = rustls_pemfile::private_key(&mut std::io::BufReader::new(key_file))
         .context("parse TLS private key")?
         .ok_or_else(|| anyhow!("TLS private key file contains no key"))?;
-    let mut config = ServerConfig::builder()
+    // Prefer ChaCha20-Poly1305 only when the host lacks AES-NI (e.g. the QEMU
+    // srv85 node): software AES-GCM is ~5x slower per byte there and the
+    // gateway TLS hop becomes the throughput bottleneck. On AES-NI hosts keep
+    // rustls' default order. If the client does not offer ChaCha20, rustls
+    // still falls back to AES-GCM.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    if !host_has_aes_ni() {
+        let mut suites = provider.cipher_suites.clone();
+        suites.sort_by_key(|suite| {
+            let is_chacha = matches!(
+                suite.suite(),
+                rustls::CipherSuite::TLS13_CHACHA20_POLY1305_SHA256
+                    | rustls::CipherSuite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
+                    | rustls::CipherSuite::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
+            );
+            if is_chacha { 0 } else { 1 }
+        });
+        provider.cipher_suites = suites;
+    }
+    let default_provider = Arc::new(provider);
+    let mut config = ServerConfig::builder_with_provider(default_provider)
+        .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+        .context("build TLS protocol versions")?
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .context("build TLS server config")?;
+    config.ignore_client_order = !host_has_aes_ni();
     config.alpn_protocols = vec![b"h2".to_vec()];
     Ok(config)
+}
+
+/// Whether the local CPU advertises AES-NI (`aes` in `/proc/cpuinfo` flags on
+/// x86_64; always true on other architectures where rustls uses its own path).
+fn host_has_aes_ni() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::fs::read_to_string("/proc/cpuinfo")
+            .map(|text| {
+                text.lines()
+                    .filter(|line| line.starts_with("flags"))
+                    .any(|line| {
+                        line.split(|c: char| c.is_whitespace() || c == ':')
+                            .any(|token| token == "aes")
+                    })
+            })
+            .unwrap_or(true)
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        true
+    }
 }
 
 #[cfg(test)]

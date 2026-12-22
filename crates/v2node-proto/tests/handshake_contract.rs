@@ -40,10 +40,8 @@ fn key_pair(mode: &str, padding: Option<&str>) -> KeyPair {
 async fn handshake_pair(
     keys: &KeyPair,
 ) -> (
-    tokio::io::DuplexStream,
-    tokio::io::DuplexStream,
-    tokio::task::JoinHandle<()>,
-    tokio::task::JoinHandle<()>,
+    v2node_proto::encryption::EncryptedStream<tokio::io::DuplexStream>,
+    v2node_proto::encryption::EncryptedStream<tokio::io::DuplexStream>,
 ) {
     let server = EncryptionServer::from_decryption(&keys.decryption)
         .expect("valid decryption string")
@@ -52,18 +50,18 @@ async fn handshake_pair(
         ClientEncryptionConfig::parse(&keys.encryption).expect("valid encryption string");
     let (client_io, server_io) = tokio::io::duplex(65536);
     let server_task = tokio::spawn(async move { server.handshake(server_io).await });
-    let (client_app, client_pump) = client_handshake_with_timeout(client_io, &client_config).await;
-    let (server_app, server_pump) = server_task
+    let client_app = client_handshake_with_timeout(client_io, &client_config).await;
+    let server_app = server_task
         .await
         .expect("server task join")
         .expect("server handshake");
-    (client_app, server_app, client_pump, server_pump)
+    (client_app, server_app)
 }
 
 async fn client_handshake_with_timeout(
     io: tokio::io::DuplexStream,
     config: &ClientEncryptionConfig,
-) -> (tokio::io::DuplexStream, tokio::task::JoinHandle<()>) {
+) -> v2node_proto::encryption::EncryptedStream<tokio::io::DuplexStream> {
     tokio::time::timeout(
         std::time::Duration::from_secs(10),
         v2node_proto::encryption::client_handshake(io, config),
@@ -77,7 +75,7 @@ async fn client_handshake_with_timeout(
 async fn three_modes_roundtrip_via_public_config_strings() {
     for mode in ["native", "xorpub", "random"] {
         let keys = key_pair(mode, None);
-        let (client_app, server_app, client_pump, server_pump) = handshake_pair(&keys).await;
+        let (client_app, server_app) = handshake_pair(&keys).await;
         let (mut client_reader, mut client_writer) = tokio::io::split(client_app);
         let (mut server_reader, mut server_writer) = tokio::io::split(server_app);
 
@@ -92,16 +90,13 @@ async fn three_modes_roundtrip_via_public_config_strings() {
         let mut buffer = vec![0u8; down.len()];
         client_reader.read_exact(&mut buffer).await.unwrap();
         assert_eq!(buffer, down.as_bytes(), "mode {mode} downstream");
-
-        client_pump.abort();
-        server_pump.abort();
     }
 }
 
 #[tokio::test]
 async fn custom_padding_roundtrip() {
     let keys = key_pair("random", Some("100-111-1111.75-0-111.50-0-3333"));
-    let (client_app, server_app, client_pump, server_pump) = handshake_pair(&keys).await;
+    let (client_app, server_app) = handshake_pair(&keys).await;
     let (mut client_reader, mut client_writer) = tokio::io::split(client_app);
     let (mut server_reader, mut server_writer) = tokio::io::split(server_app);
     client_writer.write_all(b"padded").await.unwrap();
@@ -112,14 +107,12 @@ async fn custom_padding_roundtrip() {
     let mut buffer = [0u8; 5];
     client_reader.read_exact(&mut buffer).await.unwrap();
     assert_eq!(&buffer, b"reply");
-    client_pump.abort();
-    server_pump.abort();
 }
 
 #[tokio::test]
 async fn large_transfer_crosses_record_boundaries() {
     let keys = key_pair("native", None);
-    let (client_app, server_app, client_pump, server_pump) = handshake_pair(&keys).await;
+    let (client_app, server_app) = handshake_pair(&keys).await;
     let (mut client_reader, mut client_writer) = tokio::io::split(client_app);
     let (mut server_reader, mut server_writer) = tokio::io::split(server_app);
 
@@ -141,8 +134,6 @@ async fn large_transfer_crosses_record_boundaries() {
     let mut buffer = [0u8; 4];
     client_reader.read_exact(&mut buffer).await.unwrap();
     assert_eq!(&buffer, b"tail");
-    client_pump.abort();
-    server_pump.abort();
 }
 
 #[tokio::test]

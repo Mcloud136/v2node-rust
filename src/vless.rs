@@ -99,25 +99,11 @@ where
     if let Some(encryption) = context.encryption.as_ref() {
         let handshake_timeout =
             Duration::from_secs(context.runtime.vless_handshake_timeout_secs.max(1));
-        let (app, pump) = timeout(handshake_timeout, encryption.handshake(stream))
+        let app = timeout(handshake_timeout, encryption.handshake(stream))
             .await
             .map_err(|_| anyhow!("VLESS encryption handshake timeout"))?
             .context("VLESS encryption handshake")?;
-        let result = serve_plain(app, client_ip, context.clone(), allow_udp, report_online).await;
-        let drain = Duration::from_secs(context.runtime.drain_timeout_secs.max(1));
-        let mut pump = pump;
-        // Authentication/handshake failures have no tail to drain; give the
-        // pump a short Close window and abort so the connection permit is not
-        // held for the full `DrainTimeoutSecs`.
-        if result.is_err() {
-            let _ = timeout(Duration::from_millis(250), &mut pump).await;
-            pump.abort();
-            return result;
-        }
-        if timeout(drain, &mut pump).await.is_err() {
-            pump.abort();
-        }
-        result
+        serve_plain(app, client_ip, context.clone(), allow_udp, report_online).await
     } else {
         serve_plain(stream, client_ip, context, allow_udp, report_online).await
     }
@@ -1750,10 +1736,9 @@ mod tests {
             let context = context.clone();
             async move { serve(server_net, None, "203.0.113.7".parse().unwrap(), context).await }
         });
-        let (client_app, client_pump) =
-            crate::encryption::client_handshake(client_net, &client_config)
-                .await
-                .unwrap();
+        let client_app = crate::encryption::client_handshake(client_net, &client_config)
+            .await
+            .unwrap();
         let (mut reader, mut writer) = tokio::io::split(client_app);
         let request = ipv4_request(uuid, 1, port, std::net::Ipv4Addr::LOCALHOST, b"hello");
         writer.write_all(&request).await.unwrap();
@@ -1775,7 +1760,6 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
-        client_pump.abort();
     }
 
     #[tokio::test]
