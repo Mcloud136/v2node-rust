@@ -2,6 +2,30 @@
 
 > 版本策略：功能/优化发布使用正式语义版本号；`-rc` 仅用于漏洞/缺陷修复的候选版本。
 
+## v0.2.6 - 2026-12-22
+
+服务端数据面性能优化版本。在无 AES-NI 的 1 vCPU 节点（srv85）和有 AES-NI 的节点（HK1）上实测后，优化加密流实现与 XHTTP 网关回环 TLS/H2 链路；不改变协议字节与配置格式，无新增配置项，现有 0.2.5 配置可直接升级。
+
+### 性能
+
+- VLESS Encryption 流改为直接包装底层流（`EncryptedStream<S>`），删除每连接的 pump 后台任务与 `tokio::io::duplex(16384)` 中转，每个转发方向少一次任务唤醒和一次内存拷贝；单次写合并上限提升到 32 KiB（4 条 8 KiB 记录）；保留半关闭排空与 `xor_mode=2` 的 header XOR 状态。
+- `xhttp_gateway`：入站 TLS 套接字与上游 hyper 连接启用 `TCP_NODELAY`；服务端与客户端 H2 启用自适应窗口；无 AES-NI 主机（`/proc/cpuinfo` 无 `aes` 标志）优先 ChaCha20-Poly1305 套件并由服务端决定套件顺序，有 AES-NI 主机保持 rustls 默认 AES 顺序。
+
+### 实测收益（srv85，1 vCPU QEMU，无 AES-NI，64 MiB 单连接）
+
+- Xray → Rust 直连下载：28.3 → 31.0 MiB/s（+9.5%）；上传 22.4 → 22.8 MiB/s（噪声内）。
+- Xray → gateway TLS/H2 → Xray → Rust：下载 8.2 → 18.8 MiB/s（+129%）；上传 6.5 → 17.4 MiB/s（+168%）。
+
+### 算法与硬件
+
+- ring AES-256-GCM 8 KiB：srv85 37.1 MiB/s，HK1（Xeon Gold 5218）1017 MiB/s；ring ChaCha20-Poly1305：srv85 198.9 MiB/s，HK1 545 MiB/s。无 AES-NI 主机 ChaCha 快 5.4×，有 AES-NI 主机 AES 快 1.87×，故套件偏好仅在检测到无 AES-NI 时切换。
+- HK1 端到端 gateway 路径 AES/ChaCha 实测均在 36–47 MiB/s（1 vCPU 调度噪声内持平），默认 AES 顺序无需更改。
+
+### 验证
+
+- Linux（221 构建机）：`cargo test --workspace --lib --tests` **219 passed / 0 failed / 1 ignored**；`cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings` 通过。
+- srv85 与 HK1 的隔离压测栈实测；两机生产服务与二进制未变更。
+
 ## v0.2.5 - 2026-12-06
 
 审计修复版本。汇总 2026-12-06 全量性能审计复核后采纳的 10 项修复；其中 AUD-001（认证失败/握手错误路径仍排空 10 s）与 AUD-002（>4000 活跃用户时固定 8 批上报上限）是 v0.2.4 引入的 P1 副作用。版本号按正式 semver 推进为 `0.2.5`。

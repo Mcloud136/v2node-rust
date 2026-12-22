@@ -1,6 +1,6 @@
 # v2node-rust
 
-> 当前发布：**v0.2.5**（2026-12-06） · [GitHub Release](https://github.com/Mcloud136/v2node-rust/releases/tag/v0.2.5)
+> 当前发布：**v0.2.6**（2026-12-22） · [GitHub Release](https://github.com/Mcloud136/v2node-rust/releases/tag/v0.2.6)
 
 基于 Rust 的 V2Board v2node 节点端，独立于 Go 版 `v2node` 仓库。节点在 Rust 内直接实现所需的 VLESS 服务端协议子集，不依赖、不调用 Go xray-core。
 
@@ -75,9 +75,9 @@ v2node-rust-linux-amd64.tar.gz
 v2node-rust-linux-arm64.tar.gz
 ```
 
-> 当前 v0.2.5 Release 仅提供 **linux-amd64**；arm64 资产暂未提供（后续按需）。
+> 当前 v0.2.6 Release 仅提供 **linux-amd64**；arm64 资产暂未提供（后续按需）。
 
-压缩包内至少包含 `v2node-rust`，可附带 `gen_x25519`、`vless_probe`、`xhttp_gateway`、`config.example.json`。版本号策略：功能/优化发布使用正式语义版本号（如 `0.2.5`）；`-rc` 仅用于漏洞/缺陷修复候选。本地打包示例：
+压缩包内至少包含 `v2node-rust`，可附带 `gen_x25519`、`vless_probe`、`xhttp_gateway`、`config.example.json`。版本号策略：功能/优化发布使用正式语义版本号（如 `0.2.6`）；`-rc` 仅用于漏洞/缺陷修复候选。本地打包示例：
 
 ```bash
 mkdir -p dist
@@ -91,7 +91,7 @@ tar -czf dist/v2node-rust-linux-amd64.tar.gz \
 # 默认仓库是 Mcloud136/v2node-rust；如你的仓库不同请设置
 export V2NODE_RUST_REPO=owner/v2node-rust
 sudo -E bash script/install.sh   # 最新版
-sudo -E bash script/install.sh 0.2.5
+sudo -E bash script/install.sh 0.2.6
 ```
 
 若 GitHub 不可达，直接用 `--local` 安装已上传的构建产物。
@@ -102,7 +102,7 @@ sudo -E bash script/install.sh 0.2.5
 v2node-rust              # 管理菜单
 v2node-rust install      # 安装（透传 install.sh 参数）
 v2node-rust update       # 更新到最新版
-v2node-rust update 0.2.5 # 更新到指定版本
+v2node-rust update 0.2.6 # 更新到指定版本
 v2node-rust start|stop|restart|status
 v2node-rust enable|disable
 v2node-rust log
