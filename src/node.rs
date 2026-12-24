@@ -221,6 +221,7 @@ impl NodeRuntime {
         )
         .await?;
         log_connection_capacity(&node_config.node_id, &runtime);
+        crate::multipath::log_quota(&node_config.node_id);
         let listener_slot = Arc::new(Mutex::new(Some(ListenerSlot {
             listener,
             token: listener_token,

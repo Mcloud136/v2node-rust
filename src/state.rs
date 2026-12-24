@@ -407,6 +407,7 @@ pub struct NodeState {
     pub counters: Arc<TrafficCounters>,
     pub limiter: Arc<Limiter>,
     pub links: Arc<LinkManager>,
+    pub multipath: Arc<crate::multipath::MultipathManager>,
 }
 
 impl NodeState {
@@ -416,6 +417,7 @@ impl NodeState {
             counters: Arc::new(TrafficCounters::new()),
             limiter: Arc::new(Limiter::new()),
             links: Arc::new(LinkManager::new()),
+            multipath: Arc::new(crate::multipath::MultipathManager::new()),
         }
     }
 }

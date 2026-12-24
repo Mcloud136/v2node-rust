@@ -7,6 +7,7 @@ mod config;
 mod limits;
 mod listener;
 mod logging;
+mod multipath;
 mod node;
 mod panel;
 mod state;

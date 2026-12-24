@@ -188,6 +188,17 @@ where
             .await
         }
         2 => bail!("VLESS UDP is not supported on the XHTTP bridge"),
+        crate::multipath::VLESS_CMD_MULTIPATH => {
+            let params = crate::multipath::LaneParams {
+                uuid,
+                user,
+                address,
+                port,
+                bucket,
+                token: link_token,
+            };
+            crate::multipath::serve_lane(reader, writer, &context, params).await
+        }
         other => bail!("unsupported VLESS command {other}"),
     }
 }
@@ -201,7 +212,8 @@ impl std::fmt::Display for TargetAddress {
     }
 }
 
-enum TargetAddress {
+#[derive(Clone)]
+pub(crate) enum TargetAddress {
     Ip(IpAddr),
     Domain(String),
 }
@@ -670,7 +682,7 @@ fn is_public_target(ip: IpAddr) -> bool {
 ///
 /// A failed connection for a domain target invalidates the DNS cache entry
 /// immediately so a stale/bad address cannot stick for the full TTL.
-async fn open_target_connection(
+pub(crate) async fn open_target_connection(
     address: &TargetAddress,
     port: u16,
     context: &VlessContext,
