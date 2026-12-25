@@ -1076,6 +1076,11 @@ struct SessionActor {
     // Lanes / timers
     lanes: HashMap<u32, LaneState>,
     lanes_empty_since: Option<Instant>,
+    /// Last protocol/local-progress instant checked against
+    /// `progress_timeout`. Inbound DATA/ACK frames refresh it (contract §4.5),
+    /// and so do fresh target data and target EOF: an idle session does not
+    /// run the stall clock, so its stale value would otherwise fail the stall
+    /// check the moment new local work turns `stalled()` true.
     last_progress: Instant,
     half_closed_since: Option<Instant>,
     need_ack: bool,
@@ -1168,9 +1173,9 @@ impl SessionActor {
         }
     }
 
-    fn mark_half_closed(&mut self) {
+    fn mark_half_closed(&mut self, now: Instant) {
         if self.half_closed_since.is_none() {
-            self.half_closed_since = Some(Instant::now());
+            self.half_closed_since = Some(now);
         }
     }
 
@@ -1327,7 +1332,7 @@ impl SessionActor {
             if self.try_send_data(offset, DATA_FLAG_FIN, &[]).is_some() {
                 self.server_fin_offset = Some(offset);
                 self.server_fin_sent_at = Some(now);
-                self.mark_half_closed();
+                self.mark_half_closed(now);
             }
         }
         // Re-send FIN when its lane vanished without an ACK covering it.
@@ -1604,7 +1609,7 @@ impl SessionActor {
                     return self.protocol_error(lane);
                 }
                 self.client_fin_offset = Some(frame.offset);
-                self.mark_half_closed();
+                self.mark_half_closed(now);
             }
             if Some(self.deliver_offset) == self.client_fin_offset {
                 self.client_fin_reached = true;
@@ -1822,6 +1827,23 @@ impl SessionActor {
         });
         self.retrans_bytes += len;
         self.send_next += len as u64;
+        // Fresh target data turns `stalled()` true. An idle session does not
+        // run the stall clock, so `last_progress` may be older than
+        // `progress_timeout`; count this local progress now or the next timer
+        // check would reclaim the session with RST(3) before the DATA is sent.
+        // Mirrors the client's `AppEvent::Data` handling; taken after the rate
+        // bucket await so a throttled write does not stamp a stale instant.
+        self.last_progress = Instant::now();
+    }
+
+    /// Target TCP reached EOF. The resulting server FIN makes `stalled()`
+    /// true, so refresh the progress clock first; mirrors the client's
+    /// `AppEvent::Eof` handling and prevents an idle session from being reset
+    /// before its FIN is delivered.
+    fn on_target_eof(&mut self, now: Instant) {
+        self.target_eof = true;
+        self.last_progress = now;
+        self.mark_half_closed(now);
     }
 
     fn on_target_written(&mut self, mut n: usize) {
@@ -1929,10 +1951,7 @@ async fn run_session(actor: SessionActor, mut rx: mpsc::Receiver<SessionMsg>, ta
                 None => break,
             },
             res = target_reader.read(&mut read_buf[..read_max]), if read_max > 0 => match res {
-                Ok(0) => {
-                    actor.target_eof = true;
-                    actor.mark_half_closed();
-                }
+                Ok(0) => actor.on_target_eof(Instant::now()),
                 Ok(n) => actor.on_target_data(&read_buf[..n]).await,
                 Err(_) => {
                     actor.close_reason = Some(CloseReason::InternalError);
@@ -1943,7 +1962,7 @@ async fn run_session(actor: SessionActor, mut rx: mpsc::Receiver<SessionMsg>, ta
                 Ok((true, _)) => {
                     actor.target_wr_shutdown = true;
                     actor.need_ack = true;
-                    actor.mark_half_closed();
+                    actor.mark_half_closed(Instant::now());
                 }
                 Ok((false, n)) => actor.on_target_written(n),
                 Err(_) => {
@@ -2990,6 +3009,173 @@ mod integration_tests {
             .unwrap();
         assert_eq!(reply, got);
         assert_eq!(reply.len(), 80);
+    }
+
+    /// Session actor with a single lane, for timer unit tests.
+    fn actor_with_lane(
+        limits: MultipathLimits,
+    ) -> (
+        SessionActor,
+        mpsc::Receiver<SessionMsg>,
+        mpsc::Receiver<Bytes>,
+    ) {
+        let manager = Arc::new(MultipathManager::with_limits(limits));
+        let (self_tx, self_rx) = mpsc::channel(16);
+        let (lane_tx, lane_rx) = mpsc::channel(16);
+        let uuid = Uuid::new_v4();
+        let storage = crate::state::TrafficCounters::new().storage(uuid);
+        let init = SessionInit {
+            conn_id: [1u8; 16],
+            owner: uuid,
+            uid: 7,
+            target_key: Vec::new(),
+            manager,
+            self_tx,
+            bucket: None,
+            storage,
+            cancel: CancellationToken::new(),
+            client_window_cap: u64::from(MAX_RECV_WINDOW),
+            server_send_payload: DEFAULT_DATA_PAYLOAD as usize,
+            lane0_tx: lane_tx,
+            lane0_kill: CancellationToken::new(),
+        };
+        (SessionActor::new(init), self_rx, lane_rx)
+    }
+
+    #[tokio::test]
+    async fn target_data_after_long_idle_resets_stall_timer() {
+        // An idle session has no in-flight work, so the stall clock does not
+        // run and `last_progress` may be older than `progress_timeout`. Fresh
+        // target data turns `stalled()` true; the session must not be
+        // reclaimed with RST(3) before that data is sent (mirrors the client's
+        // `AppEvent::Data` fix).
+        let mut limits = MultipathLimits::default();
+        limits.progress_timeout = Duration::from_secs(5);
+        let (mut actor, _self_rx, _lane_rx) = actor_with_lane(limits);
+        let now = Instant::now();
+        actor.last_progress = now - Duration::from_secs(135);
+        assert!(!actor.check_timers(now));
+        actor.on_target_data(b"hello").await;
+        assert!(actor.stalled());
+        assert!(!actor.check_timers(Instant::now()));
+        actor.flush_outbound(Instant::now());
+        // Only genuinely stalled progress expires the session.
+        assert!(actor.check_timers(Instant::now() + Duration::from_secs(6)));
+        assert_eq!(actor.close_reason, Some(CloseReason::Timeout));
+    }
+
+    #[tokio::test]
+    async fn target_eof_after_long_idle_resets_stall_timer() {
+        // Target EOF makes the server emit a FIN, which turns `stalled()`
+        // true; the stale idle timestamp must not RST(3) the session before
+        // the FIN reaches the client.
+        let mut limits = MultipathLimits::default();
+        limits.progress_timeout = Duration::from_secs(5);
+        let (mut actor, _self_rx, _lane_rx) = actor_with_lane(limits);
+        let now = Instant::now();
+        actor.last_progress = now - Duration::from_secs(135);
+        actor.on_target_eof(now);
+        assert!(!actor.check_timers(now));
+        actor.flush_outbound(now);
+        assert!(actor.server_fin_offset.is_some());
+        assert!(!actor.check_timers(now + Duration::from_secs(1)));
+        assert!(actor.check_timers(now + Duration::from_secs(6)));
+        assert_eq!(actor.close_reason, Some(CloseReason::Timeout));
+    }
+
+    #[tokio::test]
+    async fn idle_session_survives_target_data_and_eof_after_progress_timeout() {
+        // End-to-end through `serve`/`run_session`: an idle multipath session
+        // longer than `progress_timeout` must deliver target data and the
+        // target FIN instead of being reclaimed with RST(3).
+        let uuid = Uuid::new_v4();
+        let (port_data, _target_data) = start_target(|mut stream| {
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(1300)).await;
+                let _ = stream.write_all(b"hi").await;
+                let _ = stream.shutdown().await;
+                Vec::new()
+            })
+        })
+        .await;
+        let (port_eof, _target_eof) = start_target(|mut stream| {
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(1300)).await;
+                let _ = stream.shutdown().await;
+                Vec::new()
+            })
+        })
+        .await;
+        let mut limits = MultipathLimits::default();
+        limits.progress_timeout = Duration::from_secs(1);
+        let state = NodeState::new();
+        state.users.apply(vec![(
+            uuid,
+            UserEntry {
+                uid: 7,
+                speed_limit: 0,
+                device_limit: 0,
+            },
+        )]);
+        let state = Arc::new(NodeState {
+            users: Arc::clone(&state.users),
+            counters: Arc::clone(&state.counters),
+            limiter: Arc::clone(&state.limiter),
+            links: Arc::clone(&state.links),
+            multipath: Arc::new(MultipathManager::with_limits(limits)),
+        });
+        let mut runtime = RuntimeConfig::default();
+        runtime.allow_private_targets = true;
+        let context = Arc::new(VlessContext {
+            state,
+            runtime: Arc::new(runtime),
+            node: Arc::new(NodeInfo::default()),
+            encryption: None,
+            cancel: CancellationToken::new(),
+            dns: DnsCache::default(),
+        });
+        let (mut lane_data, mut buf_data, _t_data) =
+            open_session(&context, uuid, port_data, [31u8; 16]).await;
+        let (mut lane_eof, mut buf_eof, _t_eof) =
+            open_session(&context, uuid, port_eof, [32u8; 16]).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+        // Target pushes data then closes: expect DATA "hi" and FIN, never RST.
+        let mut reply = Vec::new();
+        let fin_offset = loop {
+            let frame =
+                tokio::time::timeout_at(deadline, read_frame(&mut lane_data, &mut buf_data))
+                    .await
+                    .unwrap();
+            match frame.kind {
+                FT_DATA if frame.flags & DATA_FLAG_FIN != 0 => break frame.offset,
+                FT_DATA => reply.extend_from_slice(&frame.payload),
+                FT_RST => panic!("idle session reset before target data was delivered"),
+                _ => {}
+            }
+        };
+        assert_eq!(reply, b"hi");
+        assert_eq!(fin_offset, 2);
+        lane_data
+            .write_all(&encode_ack(fin_offset, MAX_RECV_WINDOW))
+            .await
+            .unwrap();
+        // Target closes without data: expect FIN at offset 0, never RST.
+        let eof_fin_offset = loop {
+            let frame = tokio::time::timeout_at(deadline, read_frame(&mut lane_eof, &mut buf_eof))
+                .await
+                .unwrap();
+            match frame.kind {
+                FT_DATA if frame.flags & DATA_FLAG_FIN != 0 => break frame.offset,
+                FT_DATA => panic!("unexpected data from EOF-only target"),
+                FT_RST => panic!("idle session reset before target FIN was delivered"),
+                _ => {}
+            }
+        };
+        assert_eq!(eof_fin_offset, 0);
+        lane_eof
+            .write_all(&encode_ack(eof_fin_offset, MAX_RECV_WINDOW))
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
