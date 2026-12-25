@@ -1174,6 +1174,17 @@ impl SessionActor {
         }
     }
 
+    /// While half-closed, friendlier progress in the remaining direction
+    /// (inbound DATA accepted, or ACK advancing the outbound stream) pushes
+    /// the 120 s half-close TTL forward. Contract §4.4's TTL is a fallback
+    /// for a half-closed session that makes no progress; it must not cut off
+    /// a long one-way transfer still flowing after the first FIN.
+    fn refresh_half_close_progress(&mut self, now: Instant) {
+        if self.half_closed_since.is_some() {
+            self.half_closed_since = Some(now);
+        }
+    }
+
     /// Credit advertised in ACK: window minus buffered reassembly bytes and
     /// bytes already queued for (but not yet written to) the target TCP.
     fn ack_window(&self) -> u32 {
@@ -1639,6 +1650,7 @@ impl SessionActor {
         let piece = frame.payload.slice(from..to);
         self.insert_recv_segment(clip_start, piece);
         let delivered = self.drain_contiguous();
+        self.refresh_half_close_progress(now);
         if delivered > 0 {
             if let Some(bucket) = self.bucket.as_ref() {
                 bucket.acquire(delivered).await;
@@ -1740,6 +1752,7 @@ impl SessionActor {
             self.trim_segments();
             self.rto = self.limits.rto_initial;
             self.rto_anchor = now;
+            self.refresh_half_close_progress(now);
         }
         if let Some(fin_offset) = self.server_fin_offset
             && self.server_fin_sent_at.is_some()
@@ -2883,6 +2896,100 @@ mod integration_tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(context.state.multipath.session_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn half_close_ttl_refreshes_while_peer_keeps_progressing() {
+        // After the client's FIN the server must keep a long one-way download
+        // alive while ACKs keep advancing; the 120 s half-close TTL is only a
+        // no-progress fallback (contract §4.4).
+        let uuid = Uuid::new_v4();
+        let (port, target_task) = start_target(|mut stream| {
+            Box::pin(async move {
+                stream.read_to_end(&mut Vec::new()).await.unwrap();
+                // Stream small chunks over a span longer than half_close_ttl
+                // with ACKs flowing in between, then close.
+                let mut sent = Vec::new();
+                for i in 0..10u8 {
+                    let chunk = [i; 8];
+                    if stream.write_all(&chunk).await.is_err() {
+                        break;
+                    }
+                    sent.extend_from_slice(&chunk);
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                let _ = stream.shutdown().await;
+                sent
+            })
+        })
+        .await;
+        let mut limits = MultipathLimits::default();
+        limits.half_close_ttl = Duration::from_millis(250);
+        limits.progress_timeout = Duration::from_secs(5);
+        limits.rto_initial = Duration::from_millis(50);
+        limits.rto_max = Duration::from_millis(200);
+        let state = NodeState::new();
+        state.users.apply(vec![(
+            uuid,
+            UserEntry {
+                uid: 7,
+                speed_limit: 0,
+                device_limit: 0,
+            },
+        )]);
+        let state = Arc::new(NodeState {
+            users: Arc::clone(&state.users),
+            counters: Arc::clone(&state.counters),
+            limiter: Arc::clone(&state.limiter),
+            links: Arc::clone(&state.links),
+            multipath: Arc::new(MultipathManager::with_limits(limits)),
+        });
+        let mut runtime = RuntimeConfig::default();
+        runtime.allow_private_targets = true;
+        let context = Arc::new(VlessContext {
+            state: state.clone(),
+            runtime: Arc::new(runtime),
+            node: Arc::new(NodeInfo::default()),
+            encryption: None,
+            cancel: CancellationToken::new(),
+            dns: DnsCache::default(),
+        });
+        let conn_id = [22u8; 16];
+        let (mut lane0, mut buf0, _t0) = open_session(&context, uuid, port, conn_id).await;
+        // Client half-closes first: FIN with no data, so the session enters
+        // half-closed state immediately.
+        lane0
+            .write_all(&encode_data(0, DATA_FLAG_FIN, 0, &[]))
+            .await
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut reply = Vec::new();
+        let fin_offset = loop {
+            let frame = tokio::time::timeout_at(deadline, read_frame(&mut lane0, &mut buf0))
+                .await
+                .unwrap();
+            match frame.kind {
+                FT_DATA if frame.flags & DATA_FLAG_FIN != 0 => break frame.offset,
+                FT_DATA => {
+                    reply.extend_from_slice(&frame.payload);
+                    let ack = encode_ack(reply.len() as u64, MAX_RECV_WINDOW);
+                    lane0.write_all(&ack).await.unwrap();
+                }
+                FT_RST => panic!("session reset while half-closed progress was flowing"),
+                _ => {}
+            }
+        };
+        // Complete: confirm FIN and verify the full target payload arrived.
+        lane0
+            .write_all(&encode_ack(fin_offset, MAX_RECV_WINDOW))
+            .await
+            .unwrap();
+        let got = tokio::time::timeout(Duration::from_secs(5), target_task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply, got);
+        assert_eq!(reply.len(), 80);
     }
 
     #[tokio::test]
