@@ -1,6 +1,6 @@
 # v2node-rust
 
-> 当前发布：**v0.2.6**（2026-12-22） · [GitHub Release](https://github.com/Mcloud136/v2node-rust/releases/tag/v0.2.6)
+> 当前发布：**v0.2.7**（2026-12-26） · [GitHub Release](https://github.com/Mcloud136/v2node-rust/releases/tag/v0.2.7)
 
 基于 Rust 的 V2Board v2node 节点端，独立于 Go 版 `v2node` 仓库。节点在 Rust 内直接实现所需的 VLESS 服务端协议子集，不依赖、不调用 Go xray-core。
 
@@ -9,6 +9,7 @@
 ## 已实现（M1 / v0.2.4）
 
 - VLESS over WebSocket，TCP 与 UDP 转发
+- VLESS command 3 多路径隧道（v0.2.7，MClash 客户端配套）：单条逻辑 TCP 流跨最多 4 条 XHTTP stream-up lane 聚合；旧客户端与未启用 command 3 的客户端不受影响，详见下文「多路径隧道（command 3）」
 - XHTTP stream-up 入口与 `xhttp_gateway`：Xray 仅负责传输，Rust Bridge 负责鉴权、用户同步、限速与流量记账
 - TLS 终止：`cert_mode` 支持 `none` / `file` / `self` / `remote` / `dns` / `http`，证书热重载、SNI 校验
 - ACME：Let's Encrypt + Cloudflare，HTTP-01 与 DNS-01 签发并热加载
@@ -19,6 +20,39 @@
 - 私网/回环目标默认拦截，WS 头部/消息大小上限，连接总数上限
 - WebSocket Upgrade 能力令牌：每节点独立 HMAC、Host/path/Key/时间/nonce 绑定、双密钥轮换、默认 `off`
 - 稳定性：有界 SIGTERM 排水与停机 counters 冲洗、连接上限热调整、429/5xx 退避与重复 uid 聚合、DNS 正/负缓存与 Happy Eyeballs、WS 半关闭排水、Bridge 热更新、TCP keepalive
+
+## 多路径隧道（command 3，v0.2.7）
+
+v0.2.7 在 VLESS 层新增 `command = 3`（`VLESS_CMD_MULTIPATH`），配合 MClash 客户端把**一条逻辑 TCP 流**拆到多条独立 XHTTP stream-up 连接（lane）上并行传输，用于单流吞吐聚合与单 lane 故障续传。协议与行为以客户端仓库 `MClash/docs/multipath-server-contract.md`（FROZEN）为准；服务端实现位于 `src/multipath.rs`，`src/vless.rs` 仅在命令分派处新增 command 3 分支，command 1/2 与 UDP 路径字节级不变。
+
+### 能力
+
+- **会话表**：源站进程内 `conn_id(16B) -> Session`；主 lane 发 `HELLO` 建会话并建立唯一到目标的 TCP 连接，附加 lane 发 `JOIN` 绑定同一 `conn_id`，`ACCEPT`/`REJECT` 均先回 2 字节 `[0,0]`。
+- **帧层**：20 字节定长头 + 大端字段；`HELLO/JOIN/ACCEPT/REJECT/DATA/ACK/PING/PONG/RST`，`DATA(FIN)` 表示半关闭；`MAX_MP_PAYLOAD=65536`，默认 DATA 载荷 16 KiB。
+- **数据面**：上行按 `offset` 乱序重组并裁剪（接受区间 `[deliver_offset, deliver_offset + recv_window)`），连续后写目标 TCP；下行按在途量均衡调度到健康 lane，累计 ACK 推进 `ack_offset`，超时仅重传队头未确认段（RTO 300 ms 起、指数退避上限 5 s，可换 lane）。
+- **关闭与回收**：双向 FIN 排空；收到或发出 `RST`（0 正常取消 / 1 协议错 / 2 内部错 / 3 超时）；最后一条 lane 关闭后 TTL 45 s 等 `JOIN`；无进展 60 s 仅在**有在途未确认数据 / 未交付乱序 gap / 半关闭态**时计时（完全空闲不误杀）；半关闭 TTL 120 s，且随剩余方向 DATA/ACK 进展或目标端新数据/EOF 刷新。空闲会话在目标端新推数据或 EOF 时会把本地进展计入，不会在空闲后被立即 RST(3)。
+- **拒绝/重置码**（冻结）：`REJECT` 1 版本不支持、3 target 不一致、4 未知会话、5 配额/上限、6 属主不一致；`RST` 0 正常、1 协议错、2 内部错、3 超时。`HELLO` 建目标 TCP 失败直接 FIN 关闭 lane、不发 `REJECT`。
+
+### 资源上限（默认，无新增配置项）
+
+| 项 | 值 |
+|---|---:|
+| 每会话 lane 上限 | 4（主 lane 0 + 最多 3 条 JOIN） |
+| 进程级会话上限 | 32 会话或 256 MiB 缓冲预算，先到者拒绝（`REJECT code=5`，不抢占活跃会话） |
+| 每会话 `recv_window` | `min(客户端通告, 4 MiB)` |
+| 每会话发送重传缓存 | 4 MiB |
+| 无进展超时 / 半关闭 TTL / 最后 lane TTL | 60 s / 120 s / 45 s |
+
+启动时日志会打印 `multipath session quota`（`max_sessions/max_lanes/recv_window/retrans_limit/memory_budget`）；会话开始/关闭与 lane 增删为 `info`/`debug` 日志，进程级 `AtomicU64` 计数覆盖活跃会话/lane、HELLO/JOIN 成功、各 REJECT/RST code、重传、配额拒绝。**不新增配置文件字段或 HTTP 端点**。
+
+### 限制与兼容
+
+- 仅 **XHTTP stream-up**（GET 下行 + POST 上行）进入多路径；WS、packet-up、UDP 不进入 command 3。
+- 同一 `conn_id` 的所有 lane 必须属于同一源站进程、同一 UUID 与逐字节相同的 target；跨源站不能 `JOIN`（`REJECT code=4/6`），这是设计边界。
+- v1 仅 TCP 目标；一个会话一条目标 TCP 连接。
+- **旧客户端连新服务端**：不会发 command 3，command 1/2 行为不变；**新客户端连旧服务端**：未知 command 3 直接关闭连接（不回字节），客户端自动回退 command 1 并做负缓存。
+- 单核/低算力节点上 L 条 lane 共享同一 CPU，实测多路径吞吐可能低于 command 1 单连接（约 −30%），多核节点才有聚合收益；部署前请按节点核数评估。
+- 验收覆盖、实测数字与尚未覆盖项（真实 Cloudflare 边界需源站部署在 CF 前端后验证）见 [v0.2.7 发布说明](docs/release-notes-0.2.7.md)。
 
 ## 性能对比
 
@@ -75,9 +109,9 @@ v2node-rust-linux-amd64.tar.gz
 v2node-rust-linux-arm64.tar.gz
 ```
 
-> 当前 v0.2.6 Release 仅提供 **linux-amd64**；arm64 资产暂未提供（后续按需）。
+> 当前 v0.2.7 Release 仅提供 **linux-amd64**；arm64 资产暂未提供（后续按需）。
 
-压缩包内至少包含 `v2node-rust`，可附带 `gen_x25519`、`vless_probe`、`xhttp_gateway`、`config.example.json`。版本号策略：功能/优化发布使用正式语义版本号（如 `0.2.6`）；`-rc` 仅用于漏洞/缺陷修复候选。本地打包示例：
+压缩包内至少包含 `v2node-rust`，可附带 `gen_x25519`、`vless_probe`、`xhttp_gateway`、`config.example.json`。版本号策略：功能/优化发布使用正式语义版本号（如 `0.2.7`）；`-rc` 仅用于漏洞/缺陷修复候选。本地打包示例：
 
 ```bash
 mkdir -p dist
@@ -91,7 +125,7 @@ tar -czf dist/v2node-rust-linux-amd64.tar.gz \
 # 默认仓库是 Mcloud136/v2node-rust；如你的仓库不同请设置
 export V2NODE_RUST_REPO=owner/v2node-rust
 sudo -E bash script/install.sh   # 最新版
-sudo -E bash script/install.sh 0.2.6
+sudo -E bash script/install.sh 0.2.7
 ```
 
 若 GitHub 不可达，直接用 `--local` 安装已上传的构建产物。
@@ -102,7 +136,7 @@ sudo -E bash script/install.sh 0.2.6
 v2node-rust              # 管理菜单
 v2node-rust install      # 安装（透传 install.sh 参数）
 v2node-rust update       # 更新到最新版
-v2node-rust update 0.2.6 # 更新到指定版本
+v2node-rust update 0.2.7 # 更新到指定版本
 v2node-rust start|stop|restart|status
 v2node-rust enable|disable
 v2node-rust log
@@ -220,6 +254,7 @@ bash tests/e2e_acme_real.sh
 
 ## 文档
 
+- [v0.2.7 发布说明](docs/release-notes-0.2.7.md)（VLESS command 3 多路径隧道）
 - [完善推进计划](docs/improvement-plan.md)（当前进度载体）
 - [2026-12-04 内核优化与稳定性方案](docs/optimization-plan-2026-12-04.md)
 - [最终验收报告](docs/test-report-final.md)

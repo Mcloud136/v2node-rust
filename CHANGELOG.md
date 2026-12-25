@@ -2,6 +2,37 @@
 
 > 版本策略：功能/优化发布使用正式语义版本号；`-rc` 仅用于漏洞/缺陷修复的候选版本。
 
+## v0.2.7 - 2026-12-26
+
+新增功能版本：实现 MClash 客户端多路径隧道的服务端部分（VLESS `command 3`，契约 `MClash/docs/multipath-server-contract.md` FROZEN，2026-12-25）。不改变 command 1/2 与 UDP 行为，无新增配置项，现有 v0.2.6 配置与旧客户端可直接升级。
+
+### 新增：VLESS command 3 多路径隧道（`63e9da7`）
+
+- `src/multipath.rs`：20 字节定长帧头（大端）+ `HELLO/JOIN/ACCEPT/REJECT/DATA/ACK/PING/PONG/RST` 全套帧；`target_hash`（域分隔 SHA-256 前 8 字节）与 target 逐字节校验；进程内 `conn_id -> Session` 会话表。
+- 主 lane `HELLO` 建会话并建立唯一目标 TCP 连接，`JOIN` 附加 lane（lane 0 + 最多 3 条，lane_id 非 0 且不重复）；`ACCEPT`/`REJECT` 均先回 `[0,0]` 再进帧流；`REJECT` 1/3/4/5/6 与 `RST` 0/1/2/3 按契约冻结语义实现；`HELLO` 目标 TCP 连接失败直接 FIN 关闭 lane、不发 `REJECT`；`conn_id` 冲突 → `REJECT code=6`。
+- 数据面：上行按 offset 乱序重组、重复/越界裁剪后按序写目标 TCP，累计 `ACK(ack_offset, window)`；下行按在途量跨健康 lane 均衡发送（每 lane 在途 ≤ 会话窗口/ lane 数），保留 `[ack_offset, send_next)` 重传缓存，RTO 300 ms 起指数退避上限 5 s 并可换 lane 重传；`DATA(FIN)` 半关闭，FIN 后越界 DATA → `RST code=1`。
+- 回收：双向 FIN 排空；`RST`；最后 lane 关闭后 TTL 45 s 等 `JOIN`；无进展 60 s（仅在有在途未确认数据/未交付乱序 gap/半关闭态时计时，完全空闲不误杀）；半关闭 TTL 120 s。
+- 配额：32 会话/256 MiB 预算（先到者 `REJECT code=5`，不做 LRU 抢占）、每会话 lane ≤4、`recv_window = min(客户端通告, 4 MiB)`、重传缓存 4 MiB；启动日志打印 `multipath session quota`；进程级 `AtomicU64` 计数（活跃会话/lane、HELLO/JOIN 成功、各 REJECT/RST code、重传、配额拒绝）；会话开始/关闭 `info` 日志。**不新增配置项/HTTP 端点**。
+- `src/vless.rs` 仅在命令分派新增 command 3 分支；command 1/2、未知 command（4..255 直接关闭不回字节）、UDP 与非 XHTTP 路径行为不变。
+
+### 联调修复（`420f32b`、`01f5ae6`、`fbe1682`、`99bb9c4`）
+
+- `420f32b`：重传改为**累计 ACK 锚点**（距上次 ACK 推进或空闲后首发满一个 RTO 才触发），且只重传最老的未确认段（队头）；修复流水线发送时按每段 `sent_at` 计时导致的大量虚假重传（srv85 单核实测 16 MiB 下载重传 600+ → 0–1，吞吐 4 → 9.4 MiB/s）。
+- `01f5ae6`：上行 DATA 的接收裁剪上界改用会话 `recv_window`（`[deliver_offset, deliver_offset + recv_window)`，契约 §4.3），不再用随乱序到达动态收缩的通告 `ack_window()`；修复在途帧被静默丢弃造成的 0.2–0.6 MiB/s 慢轮。
+- `fbe1682`：半关闭 TTL 在收到 DATA 或 ACK 推进时刷新 `half_closed_since`，120 s TTL 只在真正无进展时触发，不再截断 FIN 后仍在流动的长单向传输。
+- `99bb9c4`：空闲会话（无在途数据、不跑卡死计时）在目标端首次推送新数据（`on_target_data`）或目标 EOF（新增 `on_target_eof`）时刷新 `last_progress`；修复空闲 >60 s 后目标端推送数据/EOF 被 `check_timers` 立即判 `progress_timeout` 并 `RST(3)` 的缺陷（与客户端 `8a7fdb1` 对称）。
+
+### 测试
+
+- 新增 multipath 集成测试 18 项（`src/multipath.rs` 内），覆盖契约 §6 验收 1–10、30 并发会话与配额回收、command 1/2 与未知命令回归、`out_of_order_data_beyond_shrunk_ack_window_still_accepted`、`half_close_ttl_refreshes_while_peer_keeps_progressing`、`target_data_after_long_idle_resets_stall_timer`、`target_eof_after_long_idle_resets_stall_timer`、`idle_session_survives_target_data_and_eof_after_progress_timeout`（后三项去掉修复即失败）。
+- 221 Linux（32 vCPU，`99bb9c4`）：`cargo fmt -- --check`、`cargo clippy --all-targets -- -D warnings` 通过；`cargo test` **194 passed / 0 failed / 1 ignored**（主二进制，其余 17+5 也通过）。
+- 联调：221 多核回环 L=4 下载中位 201.16 MiB/s（command 1 TLS 单连接 97.05，约 2.07×）、上传 177.68 vs 109.86（约 1.62×）；srv85 单核 L=4 9.4 MiB/s（L=1/2/4 持平，比 command 1 慢约 30%，为单核 CPU 瓶颈）；真实 WAN（srv85 隔离栈直连 `:32012` TLS）100 MiB 下载 SHA-256 一致、8.31 MiB/s、complete；空闲 135 s/125 s 后目标端首次推 256 KiB 完整；具体见发布说明。
+
+### 已知限制
+
+- 仅 XHTTP stream-up；v1 仅 TCP；单核节点多路径吞吐可能低于 command 1 单连接。
+- 真实 Cloudflare 前端的空闲 >130 s / GOAWAY / 429 边界与多 CF 域名入口的 lane 分散/整入口回退尚未验证（需 command 3 源站部署在 CF 前端之后；当前只有本地模拟与直连 WAN 验证）。
+
 ## v0.2.6 - 2026-12-22
 
 服务端数据面性能优化版本。在无 AES-NI 的 1 vCPU 节点（srv85）和有 AES-NI 的节点（HK1）上实测后，优化加密流实现与 XHTTP 网关回环 TLS/H2 链路；不改变协议字节与配置格式，无新增配置项，现有 0.2.5 配置可直接升级。
