@@ -1063,6 +1063,12 @@ struct SessionActor {
     segments: VecDeque<OutSegment>,
     retrans_bytes: usize,
     rto: Duration,
+    /// Start of the current retransmission timer: reset whenever an ACK
+    /// advances `ack_offset` or fresh data is sent while nothing was in flight.
+    /// Retransmission is gated on time since this anchor rather than each
+    /// segment's own `sent_at`, so a pipelined sender whose ACKs keep flowing
+    /// at less than one RTO per in-flight window does not spuriously retransmit.
+    rto_anchor: Instant,
     server_fin_offset: Option<u64>,
     server_fin_sent_at: Option<Instant>,
     server_fin_acked: bool,
@@ -1146,6 +1152,7 @@ impl SessionActor {
             segments: VecDeque::new(),
             retrans_bytes: 0,
             rto: limits.rto_initial,
+            rto_anchor: now,
             server_fin_offset: None,
             server_fin_sent_at: None,
             server_fin_acked: false,
@@ -1275,6 +1282,10 @@ impl SessionActor {
         if self.close_reason.is_some() {
             return;
         }
+        // If nothing was in flight, start a fresh retransmission timer on
+        // the first fresh DATA frame sent now (standard idle RTO behavior).
+        let was_in_flight = self.segments.iter().any(|seg| seg.sent_at.is_some());
+        let mut sent_fresh = false;
         // Segments never sent, or whose lane went away.
         for idx in 0..self.segments.len() {
             if self.segments[idx].lane.is_some() {
@@ -1286,9 +1297,14 @@ impl SessionActor {
                 Some(lane) => {
                     self.segments[idx].lane = Some(lane);
                     self.segments[idx].sent_at = Some(now);
+                    sent_fresh = true;
                 }
                 None => break,
             }
+        }
+        if sent_fresh && !was_in_flight {
+            self.rto_anchor = now;
+            self.rto = self.limits.rto_initial;
         }
         // First transmission of FIN once the target reached EOF and every data
         // segment has been sent at least once.
@@ -1330,14 +1346,15 @@ impl SessionActor {
             }
         } else {
             self.lanes_empty_since = None;
-            let mut retransmitted = false;
-            for idx in 0..self.segments.len() {
-                let Some(sent_at) = self.segments[idx].sent_at else {
-                    continue;
-                };
-                if now.duration_since(sent_at) < self.rto {
-                    continue;
-                }
+            // Cumulative retransmission timer: fires only when no ACK has
+            // advanced `ack_offset` for a full RTO. On expiry, retransmit only
+            // the oldest unacknowledged segment (cumulative ACK means it is the
+            // one blocking progress), then back off. Retransmitting every
+            // in-flight segment would amplify traffic under slow ACK progress.
+            let oldest = self.segments.iter().position(|seg| seg.sent_at.is_some());
+            if let Some(idx) = oldest
+                && now.duration_since(self.rto_anchor) >= self.rto
+            {
                 let offset = self.segments[idx].offset;
                 let data = self.segments[idx].data.clone();
                 let old_lane = self.segments[idx].lane;
@@ -1354,7 +1371,8 @@ impl SessionActor {
                         .stats
                         .retransmits
                         .fetch_add(1, Ordering::Relaxed);
-                    retransmitted = true;
+                    self.rto_anchor = now;
+                    self.rto = (self.rto * 2).min(self.limits.rto_max);
                 }
             }
             if let Some(offset) = self.server_fin_offset
@@ -1369,10 +1387,6 @@ impl SessionActor {
                     .stats
                     .retransmits
                     .fetch_add(1, Ordering::Relaxed);
-                retransmitted = true;
-            }
-            if retransmitted {
-                self.rto = (self.rto * 2).min(self.limits.rto_max);
             }
         }
         if self.stalled() && now.duration_since(self.last_progress) >= self.limits.progress_timeout
@@ -1402,14 +1416,18 @@ impl SessionActor {
                 tighten(since + self.limits.last_lane_ttl);
             }
         } else {
+            let mut has_unsent = false;
             for seg in &self.segments {
-                match seg.sent_at {
-                    Some(sent_at) => {
-                        let due = sent_at + self.rto;
-                        tighten(if due <= now { retry } else { due });
-                    }
-                    None => tighten(retry),
+                if seg.sent_at.is_none() {
+                    has_unsent = true;
+                    break;
                 }
+            }
+            if has_unsent {
+                tighten(retry);
+            } else if !self.segments.is_empty() {
+                let due = self.rto_anchor + self.rto;
+                tighten(if due <= now { retry } else { due });
             }
             if self.server_fin_offset.is_some() && !self.server_fin_acked {
                 match self.server_fin_sent_at {
@@ -1713,6 +1731,7 @@ impl SessionActor {
             self.ack_offset = ack;
             self.trim_segments();
             self.rto = self.limits.rto_initial;
+            self.rto_anchor = now;
         }
         if let Some(fin_offset) = self.server_fin_offset
             && self.server_fin_sent_at.is_some()
