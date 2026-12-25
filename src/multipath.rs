@@ -1614,8 +1614,16 @@ impl SessionActor {
         {
             return self.protocol_error(lane);
         }
-        let window = u64::from(self.ack_window());
-        let accept_end = self.deliver_offset.saturating_add(window);
+        // Acceptance bound is the session receive window (contract §4.3
+        // `[deliver_offset, deliver_offset + recv_window)`), NOT the
+        // currently advertised `ack_window()`: out-of-order arrival shrinks
+        // the advertised window while frames already in flight remain legal;
+        // clipping them against the shrunk window would silently drop them
+        // and force a retransmission round-trip for every head-of-line gap.
+        // The reassembly buffer stays bounded by `recv_window` (4 MiB).
+        let accept_end = self
+            .deliver_offset
+            .saturating_add(u64::from(self.recv_window));
         let clip_start = frame.offset.max(self.deliver_offset);
         let clip_end = end.min(accept_end);
         self.last_progress = now;
@@ -2595,6 +2603,73 @@ mod integration_tests {
         h2.update(&got);
         assert_eq!(hex::encode(h1.finalize()), hex::encode(h2.finalize()));
         assert_eq!(got.len(), payload.len());
+    }
+
+    #[tokio::test]
+    async fn out_of_order_data_beyond_shrunk_ack_window_still_accepted() {
+        // Regression: out-of-order arrival shrinks the advertised ack_window();
+        // frames already in flight to offsets inside [deliver_offset,
+        // deliver_offset + recv_window) must still be accepted (contract §4.3),
+        // otherwise each gap waits for a retransmit round-trip.
+        let uuid = Uuid::new_v4();
+        let (port, target_task) = start_target(|mut stream| {
+            Box::pin(async move {
+                let mut data = Vec::new();
+                stream.read_to_end(&mut data).await.unwrap();
+                data
+            })
+        })
+        .await;
+        let context = new_context(uuid).await;
+        let conn_id = [21u8; 16];
+        let (mut lane0, mut buf0, _t0) = open_session(&context, uuid, port, conn_id).await;
+
+        let window = MAX_RECV_WINDOW as usize;
+        let chunk = 16384usize;
+        let head: Vec<u8> = (0..chunk as u32).map(|i| (i % 251) as u8).collect();
+        // Fill nearly one window of out-of-order frames first: deliver_offset
+        // stays 0, ack_window() shrinks toward zero. Then send the head frame
+        // and one more 16 KiB frame that pushes past the gap.
+        let mut tail: Vec<u8> = Vec::new();
+        let mut off = chunk as u64;
+        for n in 0..(window / chunk - 4) {
+            let block: Vec<u8> = (0..chunk as u32)
+                .map(|i| (n as u32 * 3 + i) % 251)
+                .map(|v| v as u8)
+                .collect();
+            lane0
+                .write_all(&encode_data(off, 0, 0, &block))
+                .await
+                .unwrap();
+            tail.extend_from_slice(&block);
+            off += chunk as u64;
+        }
+        // Head frame arrives last: reassembly should drain everything buffered
+        // plus one following frame that sits at offsets >= deliver + ack_window
+        // of the pre-head state.
+        lane0.write_all(&encode_data(0, 0, 0, &head)).await.unwrap();
+        let mut expected = head.clone();
+        expected.extend_from_slice(&tail);
+        let total = expected.len() as u64;
+        lane0
+            .write_all(&encode_data(total, DATA_FLAG_FIN, 0, &[]))
+            .await
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let frame = tokio::time::timeout_at(deadline, read_frame(&mut lane0, &mut buf0))
+                .await
+                .unwrap();
+            if frame.kind == FT_ACK && be_u64(&frame.payload[..8]).unwrap() == total {
+                break;
+            }
+        }
+        let got = tokio::time::timeout(Duration::from_secs(5), target_task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.len(), expected.len());
+        assert_eq!(got, expected);
     }
 
     #[tokio::test]
