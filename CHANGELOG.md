@@ -2,6 +2,34 @@
 
 > 版本策略：功能/优化发布使用正式语义版本号；`-rc` 仅用于漏洞/缺陷修复的候选版本。
 
+## v0.2.8 - 2026-12-26
+
+资源上限修订版本：按 `MClash/docs/multipath-server-contract.md` 2026-12-26 修订，把每会话 lane 上限从 4 提升到 8，并重算每会话预留与进程预算；空闲会话最后一条 lane 关闭后 TTL 从 45 s 缩短到 5 s，加快内存回收。帧格式与线上字节不变（仍 ver=1），不改变 command 1/2 与 UDP 行为，无新增配置项，v0.2.7 配置与客户端可直接升级。
+
+### 变更（`src/multipath.rs`）
+
+- `MAX_LANES` 4 → 8（主 lane 0 + 最多 7 条 JOIN）；第 9 条 JOIN（lane_id 8）仍以 `REJECT code=5` 拒绝，不影响已有 lane。
+- 新增每 lane 预留 `PER_LANE_RESERVE = 256 KiB`（lane_out 队列/读缓冲/元数据估计）；`SESSION_RESERVATION = MAX_RECV_WINDOW(4 MiB) + MAX_RETRANS_BYTES(4 MiB) + MAX_LANES * PER_LANE_RESERVE(2 MiB) = 10 MiB`（10,485,760 B）；`SESSION_MEMORY_BUDGET = MAX_SESSIONS(32) * SESSION_RESERVATION = 320 MiB`（335,544,320 B），`MAX_SESSIONS = 32` 不变。30 并发会话（300 MiB）仍在预算内。
+- 新增 `MultipathLimits.last_lane_idle_ttl = LAST_LANE_IDLE_TTL = 5 s`，保留 `LAST_LANE_TTL = 45 s`：最后一条 lane 关闭后，若会话**完全空闲**（`!stalled()`、无 `client_fin_offset`、无半关闭状态，即无在途未确认数据、无乱序重组 gap、无待写目标字节、无 FIN）按 5 s 回收；否则仍按 45 s 等待客户端 `JOIN` 重连/排空。`check_timers` 与 `next_deadline` 使用同一规则，`lanes_empty_since` 语义不变。
+- 启动日志 `multipath session quota` 随新值打印 `max_lanes=8`、`memory_budget=335544320`，并新增 `last_lane_ttl=45`、`last_lane_idle_ttl=5`。
+
+### 契约修订引用
+
+- `MClash/docs/multipath-server-contract.md` §4.6（2026-12-26 修订）：每会话 lane 上限 8、预留 ~10 MiB/会话、32 会话/320 MiB、最后 lane 关闭 TTL 45 s（有在途/半关闭）/ 5 s（完全空闲）；§4.2 第 3 条上限 8；§4.5 回收条款同步。
+
+### 测试
+
+- 新增 `resource_limits_match_contract_revision`：断言 `MAX_LANES=8`、`PER_LANE_RESERVE=256 KiB`、`SESSION_RESERVATION=10,485,760`、`SESSION_MEMORY_BUDGET=335,544,320`、`last_lane_ttl=45 s`、`last_lane_idle_ttl=5 s`。
+- 新增 `eight_lanes_join_and_ninth_join_rejected_with_quota`：主 lane HELLO 后依次 JOIN lane_id 1..=7 均 `ACCEPT`（lanes=8、`join_ok=7`），第 9 条（lane_id 8）JOIN → `REJECT code=5`（`quota_rejects=1`），会话仍有 8 lane 存活且已有 lane 仍能收发帧（PING/PONG 校验）。
+- 新增 `idle_last_lane_frees_in_5s_while_busy_keeps_45s`（缩短 limits：`last_lane_idle_ttl=200 ms`、`last_lane_ttl=2 s`）：①空闲会话最后 lane 断开后在 ~200 ms 级回收、`reserved_bytes` 归零；非最后 lane 断开不触发 TTL；②有在途未确认数据（乱序 gap）的会话最后 lane 断开后不被 idle TTL 回收，在 busy TTL 内可被 `JOIN` 重连恢复并完成；③半关闭（已收客户端 FIN）会话最后 lane 断开后同样保留到 busy TTL，最终回收且 `reserved_bytes` 归零。
+- 现有 `all_lanes_gone_reclaims_after_ttl` 为完全空闲会话显式设置 `last_lane_idle_ttl=200 ms`；`thirty_concurrent_sessions_within_quota_and_cleanup` 断言 `30 * SESSION_RESERVATION`（300 MiB ≤ 320 MiB）；`quota_rejects_extra_sessions`（max_sessions=1）行为不变。
+- 221 构建机（Linux 32 vCPU）：`cargo fmt -- --check` 通过；`RUSTFLAGS="-C link-arg=-lstdc++" cargo clippy --all-targets --offline -- -D warnings` 通过；`RUSTFLAGS="-C link-arg=-lstdc++" cargo test --offline` 通过——主二进制 **197 passed / 0 failed / 1 ignored**（v0.2.7 为 194，+3 项新增），lib 17 passed，xhttp_gateway 5 passed；multipath 模块 21 项测试全绿。本机 Windows：`cargo fmt --check`、`cargo clippy --all-targets --offline -- -D warnings` 通过。
+- 8 lane 吞吐、内存回收收益与联调实测**待主会话补充**（发布说明同步注明）。
+
+### 已知限制
+
+- 契约 §4.6 未变部分继续有效：仅 XHTTP stream-up；v1 仅 TCP；单核节点多路径吞吐可能低于 command 1 单连接；真实 Cloudflare 前端边界与多入口 lane 分散尚未验证。
+
 ## v0.2.7 - 2026-12-26
 
 新增功能版本：实现 MClash 客户端多路径隧道的服务端部分（VLESS `command 3`，契约 `MClash/docs/multipath-server-contract.md` FROZEN，2026-12-25）。不改变 command 1/2 与 UDP 行为，无新增配置项，现有 v0.2.6 配置与旧客户端可直接升级。

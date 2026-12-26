@@ -78,18 +78,28 @@ pub(crate) const RST_TIMEOUT: u16 = 3;
 pub(crate) const MAX_RECV_WINDOW: u32 = 4 * 1024 * 1024;
 /// Per-session retransmission cache cap (target -> client direction).
 pub(crate) const MAX_RETRANS_BYTES: usize = 4 * 1024 * 1024;
-/// Per-session lane cap (primary lane 0 plus up to 3 JOIN lanes).
-pub(crate) const MAX_LANES: usize = 4;
+/// Per-lane buffer reserve: lane outbound queue, read buffer and metadata.
+pub(crate) const PER_LANE_RESERVE: usize = 256 * 1024;
+/// Per-session lane cap (primary lane 0 plus up to 7 JOIN lanes).
+pub(crate) const MAX_LANES: usize = 8;
 /// Process-wide session cap (per node runtime).
 pub(crate) const MAX_SESSIONS: usize = 32;
-/// Process-wide memory budget for multipath session buffers.
-pub(crate) const SESSION_MEMORY_BUDGET: usize = 256 * 1024 * 1024;
-/// Conservative reservation per session: receive window + retransmit cache.
-pub(crate) const SESSION_RESERVATION: usize = MAX_RECV_WINDOW as usize + MAX_RETRANS_BYTES;
+/// Process-wide memory budget for multipath session buffers
+/// (`MAX_SESSIONS * SESSION_RESERVATION` = 320 MiB).
+pub(crate) const SESSION_MEMORY_BUDGET: usize = MAX_SESSIONS * SESSION_RESERVATION;
+/// Conservative reservation per session: receive window + retransmit cache
+/// + per-lane reserve (`4 MiB + 4 MiB + 8 * 256 KiB` = 10 MiB).
+pub(crate) const SESSION_RESERVATION: usize =
+    MAX_RECV_WINDOW as usize + MAX_RETRANS_BYTES + MAX_LANES * PER_LANE_RESERVE;
 
 pub(crate) const RTO_INITIAL: Duration = Duration::from_millis(300);
 pub(crate) const RTO_MAX: Duration = Duration::from_secs(5);
+/// Last-lane-closed TTL while the session still has in-flight/unacked data,
+/// reassembly gaps or a half-close (waits for a client `JOIN`).
 pub(crate) const LAST_LANE_TTL: Duration = Duration::from_secs(45);
+/// Last-lane-closed TTL for a completely idle session (no in-flight data,
+/// no reassembly gap, no pending target bytes, no FIN half-close).
+pub(crate) const LAST_LANE_IDLE_TTL: Duration = Duration::from_secs(5);
 pub(crate) const PROGRESS_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) const HALF_CLOSE_TTL: Duration = Duration::from_secs(120);
 
@@ -122,6 +132,8 @@ pub(crate) struct MultipathLimits {
     pub(crate) rto_initial: Duration,
     pub(crate) rto_max: Duration,
     pub(crate) last_lane_ttl: Duration,
+    /// Last-lane-closed TTL used when the session is completely idle.
+    pub(crate) last_lane_idle_ttl: Duration,
     pub(crate) progress_timeout: Duration,
     pub(crate) half_close_ttl: Duration,
 }
@@ -138,6 +150,7 @@ impl Default for MultipathLimits {
             rto_initial: RTO_INITIAL,
             rto_max: RTO_MAX,
             last_lane_ttl: LAST_LANE_TTL,
+            last_lane_idle_ttl: LAST_LANE_IDLE_TTL,
             progress_timeout: PROGRESS_TIMEOUT,
             half_close_ttl: HALF_CLOSE_TTL,
         }
@@ -311,6 +324,8 @@ pub(crate) fn log_quota(node_id: &i32) {
         recv_window = limits.recv_window,
         retrans_limit = limits.retrans_limit,
         memory_budget = limits.memory_budget,
+        last_lane_ttl = limits.last_lane_ttl.as_secs(),
+        last_lane_idle_ttl = limits.last_lane_idle_ttl.as_secs(),
         "multipath session quota"
     );
 }
@@ -1235,6 +1250,14 @@ impl SessionActor {
             || (self.server_fin_offset.is_some() && !self.server_fin_acked)
     }
 
+    /// True when the session has no in-flight unacknowledged data, no
+    /// out-of-order reassembly gap, no pending target bytes and no FIN
+    /// half-close. Such a session may be reclaimed after the shorter
+    /// `last_lane_idle_ttl` once its last lane closes (contract §4.5).
+    fn idle_empty(&self) -> bool {
+        !self.stalled() && self.client_fin_offset.is_none() && self.half_closed_since.is_none()
+    }
+
     fn protocol_error(&mut self, _lane: u32) -> bool {
         if self.close_reason.is_none() {
             self.close_reason = Some(CloseReason::ProtocolError);
@@ -1356,7 +1379,12 @@ impl SessionActor {
         }
         if self.lanes.is_empty() {
             let since = *self.lanes_empty_since.get_or_insert(now);
-            if now.duration_since(since) >= self.limits.last_lane_ttl {
+            let ttl = if self.idle_empty() {
+                self.limits.last_lane_idle_ttl
+            } else {
+                self.limits.last_lane_ttl
+            };
+            if now.duration_since(since) >= ttl {
                 self.close_reason = Some(CloseReason::Timeout);
                 return true;
             }
@@ -1429,7 +1457,12 @@ impl SessionActor {
         let retry = now + RETRY_DELAY;
         if self.lanes.is_empty() {
             if let Some(since) = self.lanes_empty_since {
-                tighten(since + self.limits.last_lane_ttl);
+                let ttl = if self.idle_empty() {
+                    self.limits.last_lane_idle_ttl
+                } else {
+                    self.limits.last_lane_ttl
+                };
+                tighten(since + ttl);
             }
         } else {
             let mut has_unsent = false;
@@ -2048,7 +2081,11 @@ mod integration_tests {
     }
 
     async fn new_context(uuid: Uuid) -> Arc<VlessContext> {
-        let state = Arc::new(NodeState::new());
+        context_with_limits(uuid, MultipathLimits::default())
+    }
+
+    fn context_with_limits(uuid: Uuid, limits: MultipathLimits) -> Arc<VlessContext> {
+        let state = NodeState::new();
         state.users.apply(vec![(
             uuid,
             UserEntry {
@@ -2057,6 +2094,13 @@ mod integration_tests {
                 device_limit: 0,
             },
         )]);
+        let state = Arc::new(NodeState {
+            users: Arc::clone(&state.users),
+            counters: Arc::clone(&state.counters),
+            limiter: Arc::clone(&state.limiter),
+            links: Arc::clone(&state.links),
+            multipath: Arc::new(MultipathManager::with_limits(limits)),
+        });
         let mut runtime = RuntimeConfig::default();
         runtime.allow_private_targets = true;
         Arc::new(VlessContext {
@@ -2569,6 +2613,122 @@ mod integration_tests {
         (lane, buf, task)
     }
 
+    #[test]
+    fn resource_limits_match_contract_revision() {
+        assert_eq!(MAX_LANES, 8);
+        assert_eq!(PER_LANE_RESERVE, 256 * 1024);
+        assert_eq!(MAX_SESSIONS, 32);
+        // 4 MiB recv_window + 4 MiB retransmit cache + 8 * 256 KiB lane reserve.
+        assert_eq!(SESSION_RESERVATION, 10_485_760);
+        assert_eq!(SESSION_MEMORY_BUDGET, 335_544_320);
+        let limits = MultipathLimits::default();
+        assert_eq!(limits.max_lanes, 8);
+        assert_eq!(limits.session_reservation, 10_485_760);
+        assert_eq!(limits.memory_budget, 335_544_320);
+        assert_eq!(limits.last_lane_ttl, Duration::from_secs(45));
+        assert_eq!(limits.last_lane_idle_ttl, Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn eight_lanes_join_and_ninth_join_rejected_with_quota() {
+        let uuid = Uuid::new_v4();
+        let (port, _target_task) = start_target(|mut stream| {
+            Box::pin(async move {
+                let mut data = Vec::new();
+                let _ = stream.read_to_end(&mut data).await;
+                data
+            })
+        })
+        .await;
+        let context = new_context(uuid).await;
+        let conn_id = [41u8; 16];
+        let (lane0, buf0, t0) = open_session(&context, uuid, port, conn_id).await;
+        let mut lanes = vec![(lane0, buf0)];
+        let mut tasks = vec![t0];
+        // Primary lane 0 plus JOIN lanes 1..=7 -> 8 lanes total.
+        for lane_id in 1..=7u32 {
+            let (lane, buf, task) = join_lane(&context, uuid, port, conn_id, lane_id).await;
+            lanes.push((lane, buf));
+            tasks.push(task);
+        }
+        assert_eq!(context.state.multipath.session_count(), 1);
+        assert_eq!(
+            context
+                .state
+                .multipath
+                .stats
+                .join_ok
+                .load(Ordering::Relaxed),
+            7
+        );
+        assert_eq!(
+            context
+                .state
+                .multipath
+                .stats
+                .lanes_active
+                .load(Ordering::Relaxed),
+            8
+        );
+
+        // 9th lane (lane_id 8) must be rejected with REJECT code=5.
+        let (mut extra, _t_extra) = open_lane(&context, uuid, port).await;
+        extra
+            .write_all(&encode_frame(FT_JOIN, 0, 0, 0, &join_payload(&conn_id, 8)))
+            .await
+            .unwrap();
+        let mut head = [0u8; 2];
+        extra.read_exact(&mut head).await.unwrap();
+        assert_eq!(head, [0, 0]);
+        let mut extra_buf = BytesMut::new();
+        let frame = read_frame(&mut extra, &mut extra_buf).await;
+        assert_eq!(frame.kind, FT_REJECT);
+        assert_eq!(be_u16(&frame.payload[16..18]).unwrap(), REJECT_QUOTA);
+        assert_eq!(
+            context
+                .state
+                .multipath
+                .stats
+                .quota_rejects
+                .load(Ordering::Relaxed),
+            1
+        );
+
+        // The rejected JOIN must not disturb the existing 8-lane session.
+        assert_eq!(context.state.multipath.session_count(), 1);
+        assert_eq!(
+            context
+                .state
+                .multipath
+                .stats
+                .lanes_active
+                .load(Ordering::Relaxed),
+            8
+        );
+        // Existing lanes are still usable: a PING on lane 0 and lane 7 still
+        // gets a PONG back, proving the actor and both lanes are alive.
+        for idx in [0usize, lanes.len() - 1] {
+            let nonce = 0x0102_0304_0506_0708u64 ^ idx as u64;
+            let (lane, buf) = &mut lanes[idx];
+            lane.write_all(&encode_frame(FT_PING, 0, 0, 0, &nonce.to_be_bytes()))
+                .await
+                .unwrap();
+            let mut pong = None;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            while pong.is_none() {
+                let frame = tokio::time::timeout_at(deadline, read_frame(lane, buf))
+                    .await
+                    .unwrap();
+                if frame.kind == FT_PONG {
+                    pong = Some(frame);
+                }
+            }
+            assert_eq!(be_u64(&pong.unwrap().payload).unwrap(), nonce);
+        }
+        drop(lanes);
+        drop(tasks);
+    }
+
     #[tokio::test]
     async fn out_of_order_duplicate_and_clipped_data_reassembles() {
         let uuid = Uuid::new_v4();
@@ -2780,6 +2940,8 @@ mod integration_tests {
         .await;
         let mut limits = MultipathLimits::default();
         limits.last_lane_ttl = Duration::from_millis(200);
+        // The session is completely idle, so the shorter idle TTL applies.
+        limits.last_lane_idle_ttl = Duration::from_millis(200);
         limits.rto_initial = Duration::from_millis(50);
         limits.rto_max = Duration::from_millis(200);
         let state = NodeState::new();
@@ -2831,6 +2993,171 @@ mod integration_tests {
             state.multipath.stats.lanes_active.load(Ordering::Relaxed),
             0
         );
+    }
+
+    async fn wait_until(deadline: std::time::Duration, mut cond: impl FnMut() -> bool) -> bool {
+        let started = std::time::Instant::now();
+        while started.elapsed() < deadline {
+            if cond() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        cond()
+    }
+
+    #[tokio::test]
+    async fn idle_last_lane_frees_in_5s_while_busy_keeps_45s() {
+        let uuid = Uuid::new_v4();
+        // Multi-connection target that holds each connection open without
+        // sending data, so every session stays idle until the test ends it.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let target_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut data = Vec::new();
+                    let _ = stream.read_to_end(&mut data).await;
+                });
+            }
+        });
+        let mut limits = MultipathLimits::default();
+        limits.last_lane_idle_ttl = Duration::from_millis(200);
+        limits.last_lane_ttl = Duration::from_secs(2);
+        limits.progress_timeout = Duration::from_secs(30);
+        limits.half_close_ttl = Duration::from_secs(30);
+        limits.rto_initial = Duration::from_secs(5);
+        let context = context_with_limits(uuid, limits);
+
+        // (1) Idle session: last lane closes -> reclaimed after the short
+        // idle TTL (~200 ms), reservation released.
+        let idle_conn = [51u8; 16];
+        let (lane0, _buf0, _t0) = open_session(&context, uuid, port, idle_conn).await;
+        let (lane1, _buf1, _t1) = join_lane(&context, uuid, port, idle_conn, 1).await;
+        assert_eq!(context.state.multipath.session_count(), 1);
+        assert_eq!(
+            context.state.multipath.reserved_bytes(),
+            SESSION_RESERVATION
+        );
+        // Dropping a non-last lane must not start any TTL.
+        drop(lane1);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(context.state.multipath.session_count(), 1);
+        assert_eq!(
+            context.state.multipath.reserved_bytes(),
+            SESSION_RESERVATION
+        );
+        drop(lane0);
+        assert!(
+            wait_until(Duration::from_millis(900), || {
+                context.state.multipath.session_count() == 0
+            })
+            .await,
+            "idle session was not reclaimed by the short idle TTL"
+        );
+        assert_eq!(context.state.multipath.reserved_bytes(), 0);
+        assert_eq!(
+            context
+                .state
+                .multipath
+                .stats
+                .sessions_active
+                .load(Ordering::Relaxed),
+            0
+        );
+
+        // (2) In-flight unacknowledged data: when the last lane closes the
+        // session is NOT reclaimed by the idle TTL; it is kept for the 45 s
+        // (here 2 s) busy TTL and can be resumed by a JOIN before that.
+        let busy_conn = [52u8; 16];
+        let (mut busy_lane, mut busy_buf, _t_busy) =
+            open_session(&context, uuid, port, busy_conn).await;
+        // Unacked out-of-order DATA: creates a reassembly gap (stalled()).
+        busy_lane
+            .write_all(&encode_data(16384, 0, 0, b"gap"))
+            .await
+            .unwrap();
+        // Drain the ACK the actor sends back, so the lane is known to have
+        // processed the DATA before it is dropped.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let frame =
+                tokio::time::timeout_at(deadline, read_frame(&mut busy_lane, &mut busy_buf))
+                    .await
+                    .unwrap();
+            if frame.kind == FT_ACK {
+                assert!(be_u64(&frame.payload[..8]).unwrap() <= 16384);
+                break;
+            }
+        }
+        drop(busy_lane);
+        // Far beyond the 200 ms idle TTL, but still inside the busy TTL.
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(
+            context.state.multipath.session_count(),
+            1,
+            "busy session must not be reclaimed by the idle TTL"
+        );
+        // A JOIN before the busy TTL expires resumes the session.
+        let (mut resumed, mut resumed_buf, _t_resumed) =
+            join_lane(&context, uuid, port, busy_conn, 1).await;
+        // Complete the stream: fill the gap and FIN; the target reads to EOF.
+        resumed
+            .write_all(&encode_data(0, 0, 0, &[0u8; 16384]))
+            .await
+            .unwrap();
+        resumed
+            .write_all(&encode_data(3 + 16384, DATA_FLAG_FIN, 0, &[]))
+            .await
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let frame =
+                tokio::time::timeout_at(deadline, read_frame(&mut resumed, &mut resumed_buf))
+                    .await
+                    .unwrap();
+            if frame.kind == FT_ACK {
+                let acked = be_u64(&frame.payload[..8]).unwrap();
+                if acked == 3 + 16384 {
+                    break;
+                }
+            }
+        }
+        // Resume lane is readable after draining ACKs; drop it and let the
+        // target observe the client FIN and close, so the session completes
+        // or times out without leaking.
+        drop(resumed);
+        // (3) Half-closed session (client FIN seen) whose last lane closes is
+        // also kept for the busy TTL, not the idle TTL.
+        let half_conn = [53u8; 16];
+        let (mut half_lane, _half_buf, _t_half) =
+            open_session(&context, uuid, port, half_conn).await;
+        half_lane
+            .write_all(&encode_data(0, DATA_FLAG_FIN, 0, &[]))
+            .await
+            .unwrap();
+        // Wait until the actor has seen the FIN (half-close state entered).
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        drop(half_lane);
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(
+            context.state.multipath.session_count(),
+            2,
+            "half-closed session must not be reclaimed by the idle TTL"
+        );
+        // Wait out the busy TTL (2 s) -> both busy sessions are reclaimed.
+        assert!(
+            wait_until(Duration::from_secs(4), || {
+                context.state.multipath.session_count() == 0
+            })
+            .await,
+            "busy/half-closed sessions were not reclaimed after the busy TTL"
+        );
+        assert_eq!(context.state.multipath.reserved_bytes(), 0);
+        target_task.abort();
     }
 
     #[tokio::test]
@@ -3250,6 +3577,11 @@ mod integration_tests {
             context.state.multipath.reserved_bytes(),
             30 * SESSION_RESERVATION
         );
+        // 30 concurrent sessions (300 MiB) must fit inside the default 320 MiB
+        // process budget.
+        const {
+            assert!(30 * SESSION_RESERVATION <= SESSION_MEMORY_BUDGET);
+        }
         // Close each session cleanly via RST (both directions) then drop lanes.
         for (lane, _buf) in &mut lanes {
             let rst = encode_frame(FT_RST, 0, 0, 0, &0u16.to_be_bytes());
