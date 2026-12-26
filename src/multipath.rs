@@ -103,6 +103,39 @@ pub(crate) const LAST_LANE_IDLE_TTL: Duration = Duration::from_secs(5);
 pub(crate) const PROGRESS_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) const HALF_CLOSE_TTL: Duration = Duration::from_secs(120);
 
+// ---------------------------------------------------------------------------
+// Hedge (head-of-line adaptive racing, contract §4.7)
+// ---------------------------------------------------------------------------
+
+/// Lower bound of the adaptive hedge delay `H`.
+pub(crate) const HEDGE_MIN_DELAY: Duration = Duration::from_millis(50);
+/// Upper bound of the adaptive hedge delay `H`.
+pub(crate) const HEDGE_MAX_DELAY: Duration = Duration::from_millis(1500);
+/// Base delay while no RTT sample exists (`srtt` is `None`).
+pub(crate) const HEDGE_INITIAL_DELAY: Duration = Duration::from_millis(300);
+/// Initial per-session hedge byte budget.
+pub(crate) const HEDGE_BUDGET_INITIAL: u64 = 64 * 1024;
+/// Every `HEDGE_BUDGET_DIVISOR` acknowledged bytes refill the budget by one byte.
+pub(crate) const HEDGE_BUDGET_DIVISOR: u64 = 10;
+/// Hard per-session hedge byte budget cap.
+pub(crate) const HEDGE_BUDGET_MAX: u64 = 512 * 1024;
+/// Adaptive `hedge_factor` bounds (initial value is `1.0`).
+pub(crate) const HEDGE_FACTOR_MIN: f32 = 0.5;
+pub(crate) const HEDGE_FACTOR_MAX: f32 = 3.0;
+/// Hedge won: shrink `hedge_factor` so the next hedge fires sooner.
+pub(crate) const HEDGE_WIN_FACTOR: f32 = 0.8;
+/// Hedge lost / did not win: grow `hedge_factor` and pause for `H`.
+pub(crate) const HEDGE_LOSS_FACTOR: f32 = 1.25;
+/// Rolling outcome window used to detect a persistently low win rate.
+pub(crate) const HEDGE_SUSPEND_WINDOW: usize = 16;
+/// Minimum outcomes in the window before evaluating the win rate.
+pub(crate) const HEDGE_SUSPEND_MIN_SAMPLES: usize = 8;
+/// Suspend when the window win rate is below 25% (`wins * 4 < samples`).
+#[allow(dead_code)]
+pub(crate) const HEDGE_SUSPEND_WIN_RATE: f32 = 0.25;
+/// How long hedging is suspended after a low win rate is detected.
+pub(crate) const HEDGE_SUSPEND_DURATION: Duration = Duration::from_secs(30);
+
 /// Cap on out-of-order reassembly fragments (16 KiB frames need at most 256
 /// fragments within the 4 MiB window). Excess fragments are dropped.
 const MAX_RECV_FRAGMENTS: usize = 1024;
@@ -171,6 +204,10 @@ pub(crate) struct MultipathStats {
     pub(crate) sessions_closed: AtomicU64,
     pub(crate) lanes_closed: AtomicU64,
     pub(crate) data_dropped: AtomicU64,
+    pub(crate) hedges: AtomicU64,
+    pub(crate) hedge_bytes: AtomicU64,
+    pub(crate) hedge_wins: AtomicU64,
+    pub(crate) hedge_losses: AtomicU64,
 }
 
 impl MultipathStats {
@@ -1012,6 +1049,29 @@ struct OutSegment {
     data: Bytes,
     lane: Option<u32>,
     sent_at: Option<Instant>,
+    /// Lane carrying the hedge copy (at most one per segment).
+    hedge_lane: Option<u32>,
+    hedge_sent_at: Option<Instant>,
+    /// Set by an RTO retransmission (excluded from RTT sampling, Karn-like).
+    retransmitted: bool,
+    /// Sticky "already hedged once" marker: an RTO retransmission clears the
+    /// copy fields (`hedge_lane`/`hedge_sent_at`) but a segment is never
+    /// hedged twice (design §3.3 condition 3 "每段最多一次").
+    hedged: bool,
+}
+
+/// Outstanding hedge copy waiting for its ACK outcome.
+struct PendingHedge {
+    offset_end: u64,
+    sent_at: Instant,
+}
+
+/// Head-of-line segment eligible for hedging (all non-time conditions met).
+struct HedgeCandidate {
+    idx: usize,
+    lane: u32,
+    sent_at: Instant,
+    delay: Duration,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1088,6 +1148,19 @@ struct SessionActor {
     server_fin_sent_at: Option<Instant>,
     server_fin_acked: bool,
     target_eof: bool,
+    // Hedge (head-of-line adaptive racing, contract §4.7)
+    /// Smoothed RTT from non-retransmitted, non-hedged segment ACKs.
+    srtt: Option<Duration>,
+    /// Adaptive delay factor, clamped to `[HEDGE_FACTOR_MIN, HEDGE_FACTOR_MAX]`.
+    hedge_factor: f32,
+    hedge_bytes_sent: u64,
+    hedge_fired: u64,
+    hedge_wins: u64,
+    hedge_losses: u64,
+    hedge_outcomes: VecDeque<bool>,
+    pending_hedge: Option<PendingHedge>,
+    hedge_pause_until: Option<Instant>,
+    hedge_suspend_until: Option<Instant>,
     // Lanes / timers
     lanes: HashMap<u32, LaneState>,
     lanes_empty_since: Option<Instant>,
@@ -1177,6 +1250,16 @@ impl SessionActor {
             server_fin_sent_at: None,
             server_fin_acked: false,
             target_eof: false,
+            srtt: None,
+            hedge_factor: 1.0,
+            hedge_bytes_sent: 0,
+            hedge_fired: 0,
+            hedge_wins: 0,
+            hedge_losses: 0,
+            hedge_outcomes: VecDeque::new(),
+            pending_hedge: None,
+            hedge_pause_until: None,
+            hedge_suspend_until: None,
             lanes,
             lanes_empty_since: None,
             last_progress: now,
@@ -1263,6 +1346,192 @@ impl SessionActor {
             self.close_reason = Some(CloseReason::ProtocolError);
         }
         false
+    }
+
+    /// Adaptive hedge delay `H = clamp(1.5 * SRTT * factor, MIN, MAX)`,
+    /// falling back to `HEDGE_INITIAL_DELAY` while no RTT sample exists.
+    fn hedge_delay(&self, factor: f32) -> Duration {
+        let base = self
+            .srtt
+            .map_or(HEDGE_INITIAL_DELAY, |srtt| srtt.mul_f32(1.5));
+        let factor = factor.clamp(HEDGE_FACTOR_MIN, HEDGE_FACTOR_MAX);
+        base.mul_f32(factor).clamp(HEDGE_MIN_DELAY, HEDGE_MAX_DELAY)
+    }
+
+    /// Per-session hedge byte budget:
+    /// `min(HEDGE_BUDGET_MAX, HEDGE_BUDGET_INITIAL + acked / HEDGE_BUDGET_DIVISOR)`.
+    fn hedge_budget(&self) -> u64 {
+        Self::hedge_budget_for(self.ack_offset)
+    }
+
+    fn hedge_budget_for(acked: u64) -> u64 {
+        HEDGE_BUDGET_INITIAL
+            .saturating_add(acked / HEDGE_BUDGET_DIVISOR)
+            .min(HEDGE_BUDGET_MAX)
+    }
+
+    /// Head-of-line segment when every non-time hedge condition holds
+    /// (design §3.3 conditions 1–4 and 6); `None` otherwise.
+    fn hedge_candidate(&self, now: Instant) -> Option<HedgeCandidate> {
+        if self.close_reason.is_some() || self.lanes.len() < 2 {
+            return None;
+        }
+        if self.hedge_suspend_until.is_some_and(|until| now < until)
+            || self.hedge_pause_until.is_some_and(|until| now < until)
+        {
+            return None;
+        }
+        if self.pending_hedge.is_some() {
+            return None;
+        }
+        let idx = self.segments.iter().position(|seg| seg.sent_at.is_some())?;
+        let seg = self.segments.get(idx)?;
+        let lane = seg.lane?;
+        let sent_at = seg.sent_at?;
+        if seg.data.is_empty() || seg.hedge_lane.is_some() || seg.hedged {
+            return None;
+        }
+        if !self.lanes.keys().any(|&id| id != lane) {
+            return None;
+        }
+        let len = seg.data.len() as u64;
+        if self.hedge_bytes_sent.saturating_add(len) > self.hedge_budget() {
+            return None;
+        }
+        Some(HedgeCandidate {
+            idx,
+            lane,
+            sent_at,
+            delay: self.hedge_delay(self.hedge_factor),
+        })
+    }
+
+    /// Send a same-offset DATA copy of the head-of-line segment on another
+    /// healthy lane once it has waited at least `H` (design §3.3). Returns
+    /// `true` when a copy was queued.
+    fn maybe_hedge(&mut self, now: Instant) -> bool {
+        let Some(candidate) = self.hedge_candidate(now) else {
+            return false;
+        };
+        if now.saturating_duration_since(candidate.sent_at) < candidate.delay {
+            return false;
+        }
+        let Some(seg) = self.segments.get(candidate.idx) else {
+            return false;
+        };
+        let offset = seg.offset;
+        let data = seg.data.clone();
+        let len = data.len();
+        if len == 0 {
+            return false;
+        }
+        let Some(lane_b) = self.hedge_lane_pick(candidate.lane) else {
+            return false;
+        };
+        let frame = encode_data(offset, 0, 0, &data);
+        let sent = self
+            .lanes
+            .get(&lane_b)
+            .is_some_and(|lane| lane.tx.try_send(frame).is_ok());
+        if !sent {
+            return false;
+        }
+        if let Some(lane) = self.lanes.get_mut(&lane_b) {
+            lane.in_flight += len;
+        }
+        if let Some(seg) = self.segments.get_mut(candidate.idx) {
+            seg.hedge_lane = Some(lane_b);
+            seg.hedge_sent_at = Some(now);
+            seg.hedged = true;
+        }
+        let len = len as u64;
+        self.hedge_bytes_sent = self.hedge_bytes_sent.saturating_add(len);
+        self.hedge_fired = self.hedge_fired.saturating_add(1);
+        self.pending_hedge = Some(PendingHedge {
+            offset_end: offset.saturating_add(len),
+            sent_at: now,
+        });
+        let stats = &self.manager.stats;
+        stats.hedges.fetch_add(1, Ordering::Relaxed);
+        stats.hedge_bytes.fetch_add(len, Ordering::Relaxed);
+        true
+    }
+
+    /// Pick the lane with the lowest `in_flight` among lanes other than
+    /// `primary` (ties broken by lane id).
+    fn hedge_lane_pick(&self, primary: u32) -> Option<u32> {
+        self.lanes
+            .iter()
+            .filter(|(id, _)| **id != primary)
+            .min_by_key(|(id, lane)| (lane.in_flight, **id))
+            .map(|(id, _)| *id)
+    }
+
+    /// Update SRTT from the newest newly-acknowledged segment that was neither
+    /// retransmitted nor hedged (Karn-style, design §3.2).
+    fn sample_rtt(&mut self, ack: u64, now: Instant) {
+        let mut sample = None;
+        for seg in &self.segments {
+            let end = seg.offset.saturating_add(seg.data.len() as u64);
+            if end > ack {
+                break;
+            }
+            if !seg.retransmitted
+                && seg.hedge_lane.is_none()
+                && let Some(sent_at) = seg.sent_at
+            {
+                sample = Some(now.saturating_duration_since(sent_at));
+            }
+        }
+        let Some(sample) = sample else {
+            return;
+        };
+        self.srtt = Some(match self.srtt {
+            Some(prev) => (prev * 7 + sample) / 8,
+            None => sample,
+        });
+    }
+
+    /// Judge the outstanding hedge copy once an ACK covers it (design §3.4).
+    fn evaluate_pending_hedge(&mut self, ack: u64, now: Instant) {
+        let Some(pending) = self.pending_hedge.as_ref() else {
+            return;
+        };
+        if pending.offset_end > ack {
+            return;
+        }
+        let sent_at = pending.sent_at;
+        self.pending_hedge = None;
+        let elapsed = now.saturating_duration_since(sent_at);
+        // `self.rto` still holds the pre-ACK value here (it is reset after).
+        let win = elapsed <= self.rto.max(HEDGE_MIN_DELAY);
+        let stats = &self.manager.stats;
+        if win {
+            self.hedge_wins = self.hedge_wins.saturating_add(1);
+            stats.hedge_wins.fetch_add(1, Ordering::Relaxed);
+            self.hedge_factor =
+                (self.hedge_factor * HEDGE_WIN_FACTOR).clamp(HEDGE_FACTOR_MIN, HEDGE_FACTOR_MAX);
+        } else {
+            self.hedge_losses = self.hedge_losses.saturating_add(1);
+            stats.hedge_losses.fetch_add(1, Ordering::Relaxed);
+            self.hedge_factor =
+                (self.hedge_factor * HEDGE_LOSS_FACTOR).clamp(HEDGE_FACTOR_MIN, HEDGE_FACTOR_MAX);
+            self.hedge_pause_until = Some(now + self.hedge_delay(self.hedge_factor));
+        }
+        if self.hedge_outcomes.len() >= HEDGE_SUSPEND_WINDOW {
+            self.hedge_outcomes.pop_front();
+        }
+        self.hedge_outcomes.push_back(win);
+        let samples = self.hedge_outcomes.len();
+        let wins = self
+            .hedge_outcomes
+            .iter()
+            .filter(|&&outcome| outcome)
+            .count();
+        if samples >= HEDGE_SUSPEND_MIN_SAMPLES && wins * 4 < samples {
+            self.hedge_suspend_until = Some(now + HEDGE_SUSPEND_DURATION);
+            self.hedge_outcomes.clear();
+        }
     }
 
     /// Send a DATA frame on the least loaded lane with queue capacity.
@@ -1390,6 +1659,12 @@ impl SessionActor {
             }
         } else {
             self.lanes_empty_since = None;
+            // Hedge is evaluated before the RTO check (design §3.3): a hedge
+            // copy does not change the primary `lane/sent_at/rto_anchor/rto`,
+            // so RTO semantics stay unchanged. When a copy was just sent this
+            // tick, the cumulative RTO retransmission is deferred to the next
+            // wake (the copy already covers the head-of-line segment).
+            let hedged_now = self.maybe_hedge(now);
             // Cumulative retransmission timer: fires only when no ACK has
             // advanced `ack_offset` for a full RTO. On expiry, retransmit only
             // the oldest unacknowledged segment (cumulative ACK means it is the
@@ -1397,20 +1672,35 @@ impl SessionActor {
             // in-flight segment would amplify traffic under slow ACK progress.
             let oldest = self.segments.iter().position(|seg| seg.sent_at.is_some());
             if let Some(idx) = oldest
+                && !hedged_now
                 && now.duration_since(self.rto_anchor) >= self.rto
             {
                 let offset = self.segments[idx].offset;
                 let data = self.segments[idx].data.clone();
                 let old_lane = self.segments[idx].lane;
                 if let Some(new_lane) = self.try_send_data(offset, 0, &data) {
+                    // `try_send_data` already added `len` to `new_lane`; release
+                    // the old primary copy from `old_lane` unconditionally so a
+                    // same-lane retransmission is not double-counted.
                     if let Some(old) = old_lane
-                        && old != new_lane
                         && let Some(lane) = self.lanes.get_mut(&old)
+                    {
+                        lane.in_flight = lane.in_flight.saturating_sub(data.len());
+                    }
+                    // RTO retransmission moves the primary copy: release the
+                    // hedge copy's `in_flight` on its lane and clear the copy
+                    // fields; `pending_hedge` stays until ACK judgement
+                    // (design §3.5).
+                    let hedge_lane = self.segments[idx].hedge_lane.take();
+                    self.segments[idx].hedge_sent_at = None;
+                    if let Some(hedge_lane) = hedge_lane
+                        && let Some(lane) = self.lanes.get_mut(&hedge_lane)
                     {
                         lane.in_flight = lane.in_flight.saturating_sub(data.len());
                     }
                     self.segments[idx].lane = Some(new_lane);
                     self.segments[idx].sent_at = Some(now);
+                    self.segments[idx].retransmitted = true;
                     self.manager
                         .stats
                         .retransmits
@@ -1478,6 +1768,14 @@ impl SessionActor {
                 let due = self.rto_anchor + self.rto;
                 tighten(if due <= now { retry } else { due });
             }
+            // Wake up exactly when the head-of-line segment reaches its hedge
+            // delay `H` (design §3.5).
+            if let Some(candidate) = self.hedge_candidate(now) {
+                let due = candidate.sent_at + candidate.delay;
+                if now < due {
+                    tighten(due);
+                }
+            }
             if self.server_fin_offset.is_some() && !self.server_fin_acked {
                 match self.server_fin_sent_at {
                     Some(sent_at) => {
@@ -1518,6 +1816,12 @@ impl SessionActor {
                         if seg.lane == Some(lane) {
                             seg.lane = None;
                             seg.sent_at = None;
+                        }
+                        // Hedge lane closed: drop the copy fields; `in_flight`
+                        // is irrelevant once the lane is removed (design §3.5).
+                        if seg.hedge_lane == Some(lane) {
+                            seg.hedge_lane = None;
+                            seg.hedge_sent_at = None;
                         }
                     }
                     if self.lanes.is_empty() {
@@ -1786,6 +2090,11 @@ impl SessionActor {
             return true;
         }
         if ack > self.ack_offset {
+            // Judgement and RTT sampling use the pre-ACK `self.rto` and the
+            // segments about to be trimmed, so they run before `trim_segments`
+            // and before the RTO reset (design §3.2, §3.4).
+            self.evaluate_pending_hedge(ack, now);
+            self.sample_rtt(ack, now);
             self.ack_offset = ack;
             self.trim_segments();
             self.rto = self.limits.rto_initial;
@@ -1820,10 +2129,18 @@ impl SessionActor {
                 {
                     lane.in_flight = lane.in_flight.saturating_sub(seg.data.len());
                 }
+                // The hedge copy has the same length and is released from its
+                // lane as well (design §3.5).
+                if let Some(hedge_lane_id) = seg.hedge_lane
+                    && let Some(lane) = self.lanes.get_mut(&hedge_lane_id)
+                {
+                    lane.in_flight = lane.in_flight.saturating_sub(seg.data.len());
+                }
             } else if front_offset < self.ack_offset {
                 let trim = (self.ack_offset - front_offset) as usize;
                 let trim = trim.min(front_len);
                 let lane_id = front.lane;
+                let hedge_lane_id = front.hedge_lane;
                 let Some(front) = self.segments.front_mut() else {
                     break;
                 };
@@ -1832,6 +2149,11 @@ impl SessionActor {
                 self.retrans_bytes = self.retrans_bytes.saturating_sub(trim);
                 if let Some(lane_id) = lane_id
                     && let Some(lane) = self.lanes.get_mut(&lane_id)
+                {
+                    lane.in_flight = lane.in_flight.saturating_sub(trim);
+                }
+                if let Some(hedge_lane_id) = hedge_lane_id
+                    && let Some(lane) = self.lanes.get_mut(&hedge_lane_id)
                 {
                     lane.in_flight = lane.in_flight.saturating_sub(trim);
                 }
@@ -1857,6 +2179,10 @@ impl SessionActor {
             data: Bytes::copy_from_slice(data),
             lane: None,
             sent_at: None,
+            hedge_lane: None,
+            hedge_sent_at: None,
+            retransmitted: false,
+            hedged: false,
         });
         self.retrans_bytes += len;
         self.send_next += len as u64;
@@ -1937,6 +2263,10 @@ impl SessionActor {
             reason = reason.label(),
             up_bytes = self.total_up,
             down_bytes = self.total_down,
+            hedges = self.hedge_fired,
+            hedge_bytes = self.hedge_bytes_sent,
+            hedge_wins = self.hedge_wins,
+            hedge_losses = self.hedge_losses,
             "multipath session closed"
         );
     }
@@ -3666,5 +3996,887 @@ mod integration_tests {
         assert_eq!(&resp, b"ping");
         echo_task.await.unwrap();
         let _ = task.await;
+    }
+
+    // -----------------------------------------------------------------------
+    // Hedge (design 2026-12-26 §5, server tests 1–9)
+    // -----------------------------------------------------------------------
+
+    /// Actor with `lanes` (1..=8) whose outbound queues are returned for
+    /// inspection; lane 0 is the primary lane, lane ids `1..` are joined.
+    fn actor_with_lanes(
+        limits: MultipathLimits,
+        lanes: usize,
+    ) -> (SessionActor, Vec<mpsc::Receiver<Bytes>>) {
+        assert!(lanes >= 1, "at least the primary lane is required");
+        let manager = Arc::new(MultipathManager::with_limits(limits));
+        let (self_tx, _self_rx) = mpsc::channel(16);
+        let (lane0_tx, lane0_rx) = mpsc::channel(LANE_OUT_QUEUE);
+        let uuid = Uuid::new_v4();
+        let storage = crate::state::TrafficCounters::new().storage(uuid);
+        let init = SessionInit {
+            conn_id: [2u8; 16],
+            owner: uuid,
+            uid: 7,
+            target_key: Vec::new(),
+            manager,
+            self_tx,
+            bucket: None,
+            storage,
+            cancel: CancellationToken::new(),
+            client_window_cap: u64::from(MAX_RECV_WINDOW),
+            server_send_payload: DEFAULT_DATA_PAYLOAD as usize,
+            lane0_tx,
+            lane0_kill: CancellationToken::new(),
+        };
+        let mut actor = SessionActor::new(init);
+        let mut receivers = vec![lane0_rx];
+        for lane_id in 1..lanes as u32 {
+            let (tx, rx) = mpsc::channel(LANE_OUT_QUEUE);
+            let (reply_tx, mut reply_rx) = oneshot::channel();
+            assert!(actor.handle_join(lane_id, tx, CancellationToken::new(), reply_tx));
+            let reply = reply_rx.try_recv().expect("JOIN reply must be ready");
+            assert!(matches!(reply, JoinReply::Accepted));
+            receivers.push(rx);
+        }
+        (actor, receivers)
+    }
+
+    /// `ACK(ack, window)` frame addressed to the primary lane.
+    fn ack_frame(ack: u64) -> Frame {
+        let mut payload = BytesMut::new();
+        payload.put_u64(ack);
+        payload.put_u32(MAX_RECV_WINDOW);
+        Frame {
+            kind: FT_ACK,
+            flags: 0,
+            ver: MP_VERSION,
+            offset: 0,
+            lane_id: 0,
+            payload: payload.freeze(),
+        }
+    }
+
+    /// Push target data into the actor and flush it as one fresh segment.
+    async fn send_segment(actor: &mut SessionActor, now: Instant, data: &[u8]) {
+        actor.on_target_data(data).await;
+        actor.flush_outbound(now);
+    }
+
+    /// Pop the first queued frame on `rx`, if any.
+    fn try_recv_frame(rx: &mut mpsc::Receiver<Bytes>) -> Option<Frame> {
+        let bytes = rx.try_recv().ok()?;
+        let mut buf = BytesMut::from(&bytes[..]);
+        decode_frame(&mut buf).ok().flatten()
+    }
+
+    /// Borrow the receiver of lane `id` for frame inspection.
+    fn rx_for(rx: &mut [mpsc::Receiver<Bytes>], id: u32) -> &mut mpsc::Receiver<Bytes> {
+        &mut rx[id as usize]
+    }
+
+    /// Hold `keep` as the only lane able to admit a fresh segment and return
+    /// the lane the scheduler picked.
+    fn restrict_lane(actor: &mut SessionActor, keep: u32) {
+        let cap = usize::MAX / 2;
+        for lane in actor.lanes.values_mut() {
+            lane.in_flight = cap;
+        }
+        if let Some(lane) = actor.lanes.get_mut(&keep) {
+            lane.in_flight = 0;
+        }
+    }
+
+    #[tokio::test]
+    async fn hedge_fires_head_segment_copy_on_other_lane_after_delay() {
+        // Test 1: two lanes, the head segment waits on its primary lane;
+        // after H the copy is queued on the other lane with the same offset
+        // and payload, stats count it, and the primary send time is untouched.
+        let (mut actor, mut rx) = actor_with_lanes(MultipathLimits::default(), 2);
+        let t0 = Instant::now();
+        let payload = vec![0x5au8; 1024];
+        // Pin lane 0 as the primary lane for this segment.
+        restrict_lane(&mut actor, 0);
+        send_segment(&mut actor, t0, &payload).await;
+        let primary = actor.segments.front().unwrap().lane.unwrap();
+        assert_eq!(primary, 0, "segment must be scheduled on lane 0");
+        let sent_at = actor.segments.front().unwrap().sent_at;
+        let primary_frame = try_recv_frame(rx_for(&mut rx, primary)).expect("primary DATA queued");
+        assert_eq!(primary_frame.kind, FT_DATA);
+        assert_eq!(primary_frame.offset, 0);
+        assert_eq!(primary_frame.payload.as_ref(), &payload[..]);
+        // Release the sentinel in_flight so the hedge lane starts empty.
+        actor.lanes.get_mut(&0).unwrap().in_flight = payload.len();
+        actor.lanes.get_mut(&1).unwrap().in_flight = 0;
+        assert_eq!(
+            actor.next_deadline(t0),
+            t0 + Duration::from_millis(300),
+            "timer must wake at H = 300 ms (no SRTT yet)"
+        );
+
+        // Just before H = 300 ms: nothing is sent.
+        actor.check_timers(t0 + Duration::from_millis(299));
+        assert!(try_recv_frame(rx_for(&mut rx, 1)).is_none());
+        assert!(actor.pending_hedge.is_none());
+        assert_eq!(actor.hedge_fired, 0);
+
+        // At H the hedge copy goes out on the other lane.
+        actor.check_timers(t0 + Duration::from_millis(300));
+        let copy = try_recv_frame(rx_for(&mut rx, 1)).expect("hedge copy on other lane");
+        assert_eq!(copy.kind, FT_DATA);
+        assert_eq!(copy.flags, 0);
+        assert_eq!(copy.offset, 0);
+        assert_eq!(copy.payload.as_ref(), &payload[..]);
+        assert_eq!(copy.ver, MP_VERSION);
+        let seg = actor.segments.front().unwrap();
+        assert_eq!(seg.lane, Some(primary));
+        assert_eq!(seg.sent_at, sent_at, "primary send time must not change");
+        assert_eq!(seg.hedge_lane, Some(1));
+        assert_eq!(seg.hedge_sent_at, Some(t0 + Duration::from_millis(300)));
+        assert!(!seg.retransmitted);
+        assert_eq!(actor.hedge_fired, 1);
+        let len = payload.len();
+        assert_eq!(actor.hedge_bytes_sent, len as u64);
+        let stats = &actor.manager.stats;
+        assert_eq!(stats.hedges.load(Ordering::Relaxed), 1);
+        assert_eq!(stats.hedge_bytes.load(Ordering::Relaxed), len as u64);
+        assert_eq!(stats.retransmits.load(Ordering::Relaxed), 0);
+        assert_eq!(actor.lanes.get(&0).unwrap().in_flight, len);
+        assert_eq!(actor.lanes.get(&1).unwrap().in_flight, len);
+        // `pending_hedge` blocks a second hedge while this one is outstanding:
+        // a tick before the RTO is due (rto_anchor + rto = t0 + 300 ms already
+        // passed at t0 + 300 ms; with the hedge deferred RTO the next RTO tick
+        // at t0 + 301 ms would retransmit, so probe with a fresh rto_anchor).
+        actor.rto_anchor = t0 + Duration::from_millis(301);
+        actor.check_timers(t0 + Duration::from_millis(301));
+        assert!(try_recv_frame(rx_for(&mut rx, 0)).is_none());
+        assert!(try_recv_frame(rx_for(&mut rx, 1)).is_none());
+        assert_eq!(actor.hedge_fired, 1);
+    }
+
+    #[tokio::test]
+    async fn hedge_win_lowers_delay_and_counts() {
+        // Test 2a: ACK covering the copy within max(prev_rto, HEDGE_MIN_DELAY)
+        // counts as a win: wins+1, factor x0.8, no pause.
+        let (mut actor, mut rx) = actor_with_lanes(MultipathLimits::default(), 2);
+        let t0 = Instant::now();
+        let payload = vec![0x11u8; 2048];
+        restrict_lane(&mut actor, 0);
+        send_segment(&mut actor, t0, &payload).await;
+        let _ = try_recv_frame(rx_for(&mut rx, 0));
+        actor.lanes.get_mut(&0).unwrap().in_flight = payload.len();
+        actor.lanes.get_mut(&1).unwrap().in_flight = 0;
+        let fired_at = t0 + Duration::from_millis(300);
+        actor.check_timers(fired_at);
+        let _ = try_recv_frame(rx_for(&mut rx, 1)).expect("hedge copy");
+        assert!(actor.pending_hedge.is_some());
+
+        // ACK arrives 100 ms after the copy: 100 ms <= rto (300 ms) -> win.
+        let acked_at = fired_at + Duration::from_millis(100);
+        assert!(
+            actor
+                .handle_frame(0, ack_frame(payload.len() as u64), acked_at)
+                .await
+        );
+        assert_eq!(actor.hedge_wins, 1);
+        assert_eq!(actor.hedge_losses, 0);
+        assert!((actor.hedge_factor - 0.8).abs() < 1e-6);
+        assert!(actor.hedge_pause_until.is_none());
+        assert!(actor.pending_hedge.is_none());
+        let outcomes: Vec<bool> = actor.hedge_outcomes.iter().copied().collect();
+        assert_eq!(outcomes, vec![true]);
+        let stats = &actor.manager.stats;
+        assert_eq!(stats.hedge_wins.load(Ordering::Relaxed), 1);
+        assert_eq!(stats.hedge_losses.load(Ordering::Relaxed), 0);
+        // Both lanes' in_flight are released by `trim_segments`.
+        assert_eq!(actor.lanes.get(&0).unwrap().in_flight, 0);
+        assert_eq!(actor.lanes.get(&1).unwrap().in_flight, 0);
+        // No SRTT sample from the hedged segment: base stays at 300 ms and
+        // the lowered factor gives H = 300 ms x 0.8 = 240 ms.
+        assert!(actor.srtt.is_none());
+        let delay = actor.hedge_delay(actor.hedge_factor);
+        assert!(
+            delay.abs_diff(Duration::from_millis(240)) < Duration::from_millis(1),
+            "H = 300 ms x 0.8 ~= 240 ms, got {delay:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn hedge_loss_raises_delay_with_pause() {
+        // Test 2b: ACK after the win window counts as a loss: losses+1,
+        // factor x1.25, pause for the recomputed H and no hedge while paused.
+        let (mut actor, mut rx) = actor_with_lanes(MultipathLimits::default(), 2);
+        let t0 = Instant::now();
+        let payload = vec![0x22u8; 2048];
+        restrict_lane(&mut actor, 0);
+        send_segment(&mut actor, t0, &payload).await;
+        let _ = try_recv_frame(rx_for(&mut rx, 0));
+        actor.lanes.get_mut(&0).unwrap().in_flight = payload.len();
+        actor.lanes.get_mut(&1).unwrap().in_flight = 0;
+        let fired_at = t0 + Duration::from_millis(300);
+        actor.check_timers(fired_at);
+        let _ = try_recv_frame(rx_for(&mut rx, 1)).expect("hedge copy");
+
+        // ACK arrives 350 ms after the copy: 350 ms > rto (300 ms) -> loss.
+        let acked_at = fired_at + Duration::from_millis(350);
+        assert!(
+            actor
+                .handle_frame(0, ack_frame(payload.len() as u64), acked_at)
+                .await
+        );
+        assert_eq!(actor.hedge_wins, 0);
+        assert_eq!(actor.hedge_losses, 1);
+        assert!((actor.hedge_factor - 1.25).abs() < 1e-6);
+        // H = 300 ms x 1.25 = 375 ms pause from now.
+        let pause = Duration::from_millis(375);
+        assert_eq!(actor.hedge_pause_until, Some(acked_at + pause));
+        assert!(actor.pending_hedge.is_none());
+        let outcomes: Vec<bool> = actor.hedge_outcomes.iter().copied().collect();
+        assert_eq!(outcomes, vec![false]);
+        let stats = &actor.manager.stats;
+        assert_eq!(stats.hedge_wins.load(Ordering::Relaxed), 0);
+        assert_eq!(stats.hedge_losses.load(Ordering::Relaxed), 1);
+
+        // Next segment waits on lane 0; no copy fires while paused.
+        let next_at = acked_at + Duration::from_millis(10);
+        restrict_lane(&mut actor, 0);
+        send_segment(&mut actor, next_at, &payload).await;
+        let _ = try_recv_frame(rx_for(&mut rx, 0));
+        actor.lanes.get_mut(&0).unwrap().in_flight = payload.len();
+        actor.lanes.get_mut(&1).unwrap().in_flight = 0;
+        // Push the RTO anchor past the probe time so the cumulative RTO does
+        // not retransmit the waiting segment while we check the pause gate.
+        actor.rto_anchor = acked_at + pause;
+        actor.check_timers(acked_at + pause - Duration::from_millis(1));
+        assert!(try_recv_frame(rx_for(&mut rx, 1)).is_none());
+        assert_eq!(actor.hedge_fired, 1);
+        // The pause ends at acked_at + 375 ms, but H (375 ms) is also
+        // measured from next_at = acked_at + 10 ms, so the copy is due at
+        // next_at + H = acked_at + 385 ms (keep RTO from firing in between).
+        actor.rto_anchor = next_at + pause;
+        actor.check_timers(acked_at + pause);
+        assert!(try_recv_frame(rx_for(&mut rx, 1)).is_none());
+        actor.check_timers(next_at + pause);
+        let copy = try_recv_frame(rx_for(&mut rx, 1)).expect("hedge copy after pause");
+        assert_eq!(copy.kind, FT_DATA);
+        assert_eq!(copy.offset, payload.len() as u64);
+        assert_eq!(actor.hedge_fired, 2);
+    }
+
+    #[tokio::test]
+    async fn hedge_budget_cap_and_ratio_refill() {
+        // Test 3: budget = min(512 KiB, 64 KiB + acked / 10); exhausted budget
+        // stops hedging, ACKed bytes refill it up to the hard cap.
+        // Pure budget formula: 64 KiB initial, +acked/10, hard cap 512 KiB.
+        assert_eq!(SessionActor::hedge_budget_for(0), HEDGE_BUDGET_INITIAL);
+        assert_eq!(
+            SessionActor::hedge_budget_for(10_240),
+            HEDGE_BUDGET_INITIAL + 1024
+        );
+        // (512 KiB - 64 KiB) * 10 = 4,587,520 acked bytes reach the cap.
+        assert_eq!(SessionActor::hedge_budget_for(4_587_520), HEDGE_BUDGET_MAX);
+        assert_eq!(
+            SessionActor::hedge_budget_for(4_587_519),
+            HEDGE_BUDGET_MAX - 1
+        );
+        assert_eq!(
+            SessionActor::hedge_budget_for(100 * 1024 * 1024),
+            HEDGE_BUDGET_MAX
+        );
+
+        let mut limits = MultipathLimits::default();
+        // A long RTO keeps cumulative retransmissions out of this budget test
+        // (any ACK within it is a win, so the loss pause never triggers).
+        limits.rto_initial = Duration::from_secs(5);
+        let (mut actor, mut rx) = actor_with_lanes(limits, 2);
+        let mut now = Instant::now();
+        let chunk = vec![0x33u8; 16 * 1024];
+        let chunk_len = chunk.len() as usize;
+        let mut acked = 0u64;
+        // Spend the 64 KiB initial budget: 4 x 16 KiB hedges, each ACKed 100 ms
+        // after the copy (win) so nothing accumulates in flight.
+        for i in 0..4u64 {
+            let budget_before = actor.hedge_budget();
+            assert!(
+                actor.hedge_bytes_sent + chunk.len() as u64 <= budget_before,
+                "hedge {i} must fit the current budget"
+            );
+            restrict_lane(&mut actor, 0);
+            send_segment(&mut actor, now, &chunk).await;
+            let _ = try_recv_frame(rx_for(&mut rx, 0));
+            actor.lanes.get_mut(&0).unwrap().in_flight = chunk_len;
+            actor.lanes.get_mut(&1).unwrap().in_flight = 0;
+            actor.check_timers(now + Duration::from_millis(300));
+            let copy = try_recv_frame(rx_for(&mut rx, 1));
+            assert!(copy.is_some(), "hedge {i} should fire");
+            assert!(actor.hedge_bytes_sent <= actor.hedge_budget());
+            let acked_at = now + Duration::from_millis(400);
+            acked += chunk_len as u64;
+            assert!(actor.handle_frame(0, ack_frame(acked), acked_at).await);
+            now = acked_at + Duration::from_millis(10);
+        }
+        assert_eq!(actor.hedge_fired, 4);
+        assert_eq!(actor.hedge_bytes_sent, HEDGE_BUDGET_INITIAL);
+        // acked = 64 KiB refills 6553 B: 65536 + 16384 > 65536 + 6553, so the
+        // next 16 KiB segment does not fit and no hedge fires.
+        assert_eq!(
+            actor.hedge_budget(),
+            HEDGE_BUDGET_INITIAL + HEDGE_BUDGET_INITIAL / HEDGE_BUDGET_DIVISOR
+        );
+        restrict_lane(&mut actor, 0);
+        send_segment(&mut actor, now, &chunk).await;
+        let _ = try_recv_frame(rx_for(&mut rx, 0));
+        actor.lanes.get_mut(&0).unwrap().in_flight = chunk_len;
+        actor.lanes.get_mut(&1).unwrap().in_flight = 0;
+        actor.check_timers(now + Duration::from_millis(300));
+        assert!(
+            try_recv_frame(rx_for(&mut rx, 1)).is_none(),
+            "budget exhausted beyond the acked/10 refill"
+        );
+        assert_eq!(actor.hedge_fired, 4);
+        // ACK that segment (acked = 80 KiB -> refill 8193 B): still short of
+        // 16384 B spent, so the next segment cannot be hedged either.
+        acked += chunk_len as u64;
+        let acked_at = now + Duration::from_millis(500);
+        assert!(actor.handle_frame(0, ack_frame(acked), acked_at).await);
+        now = acked_at + Duration::from_millis(10);
+        assert_eq!(
+            actor.hedge_budget(),
+            HEDGE_BUDGET_INITIAL + acked / HEDGE_BUDGET_DIVISOR
+        );
+        assert!(actor.hedge_bytes_sent + chunk.len() as u64 > actor.hedge_budget());
+        restrict_lane(&mut actor, 0);
+        send_segment(&mut actor, now, &chunk).await;
+        let _ = try_recv_frame(rx_for(&mut rx, 0));
+        actor.lanes.get_mut(&0).unwrap().in_flight = chunk_len;
+        actor.lanes.get_mut(&1).unwrap().in_flight = 0;
+        actor.check_timers(now + Duration::from_millis(300));
+        assert!(try_recv_frame(rx_for(&mut rx, 1)).is_none());
+        // ACK it (acked = 96 KiB -> refill 9830 B): budget = 75366 B;
+        // hedge_bytes_sent + 16384 = 81920 > 75366, still no hedge.
+        acked += chunk_len as u64;
+        let acked_at = now + Duration::from_millis(600);
+        assert!(actor.handle_frame(0, ack_frame(acked), acked_at).await);
+        now = acked_at + Duration::from_millis(10);
+        assert_eq!(
+            actor.hedge_budget(),
+            HEDGE_BUDGET_INITIAL + acked / HEDGE_BUDGET_DIVISOR
+        );
+        restrict_lane(&mut actor, 0);
+        send_segment(&mut actor, now, &chunk).await;
+        let _ = try_recv_frame(rx_for(&mut rx, 0));
+        actor.lanes.get_mut(&0).unwrap().in_flight = chunk_len;
+        actor.lanes.get_mut(&1).unwrap().in_flight = 0;
+        actor.check_timers(now + Duration::from_millis(300));
+        assert!(try_recv_frame(rx_for(&mut rx, 1)).is_none());
+        // ACK it (acked = 112 KiB -> refill 11468 B): budget = 77004 B;
+        // 65536 + 16384 = 81920 > 77004, still no hedge.
+        acked += chunk_len as u64;
+        let acked_at = now + Duration::from_millis(700);
+        assert!(actor.handle_frame(0, ack_frame(acked), acked_at).await);
+        now = acked_at + Duration::from_millis(10);
+        restrict_lane(&mut actor, 0);
+        send_segment(&mut actor, now, &chunk).await;
+        let _ = try_recv_frame(rx_for(&mut rx, 0));
+        actor.lanes.get_mut(&0).unwrap().in_flight = chunk_len;
+        actor.lanes.get_mut(&1).unwrap().in_flight = 0;
+        actor.check_timers(now + Duration::from_millis(300));
+        assert!(try_recv_frame(rx_for(&mut rx, 1)).is_none());
+        assert_eq!(actor.hedge_fired, 4);
+        // ACK it (acked = 128 KiB -> refill 13107 B): budget = 78643 B;
+        // 65536 + 16384 = 81920 > 78643, still no hedge.
+        acked += chunk_len as u64;
+        let acked_at = now + Duration::from_millis(800);
+        assert!(actor.handle_frame(0, ack_frame(acked), acked_at).await);
+        now = acked_at + Duration::from_millis(10);
+        restrict_lane(&mut actor, 0);
+        send_segment(&mut actor, now, &chunk).await;
+        let _ = try_recv_frame(rx_for(&mut rx, 0));
+        actor.lanes.get_mut(&0).unwrap().in_flight = chunk_len;
+        actor.lanes.get_mut(&1).unwrap().in_flight = 0;
+        actor.check_timers(now + Duration::from_millis(300));
+        assert!(try_recv_frame(rx_for(&mut rx, 1)).is_none());
+        // ACK it (acked = 144 KiB -> refill 14745 B): budget = 80281 B;
+        // 65536 + 16384 = 81920 > 80281, still no hedge.
+        acked += chunk_len as u64;
+        let acked_at = now + Duration::from_millis(900);
+        assert!(actor.handle_frame(0, ack_frame(acked), acked_at).await);
+        now = acked_at + Duration::from_millis(10);
+        assert_eq!(
+            actor.hedge_budget(),
+            HEDGE_BUDGET_INITIAL + acked / HEDGE_BUDGET_DIVISOR
+        );
+        restrict_lane(&mut actor, 0);
+        send_segment(&mut actor, now, &chunk).await;
+        let _ = try_recv_frame(rx_for(&mut rx, 0));
+        actor.lanes.get_mut(&0).unwrap().in_flight = chunk_len;
+        actor.lanes.get_mut(&1).unwrap().in_flight = 0;
+        actor.check_timers(now + Duration::from_millis(300));
+        assert!(
+            try_recv_frame(rx_for(&mut rx, 1)).is_none(),
+            "144 KiB acked still short of the next 16 KiB hedge"
+        );
+        // ACK it (acked = 160 KiB -> refill 16384 B exactly): budget = 81920 B
+        // = hedge_bytes_sent + 16384, so the next 16 KiB segment is hedged.
+        acked += chunk_len as u64;
+        let acked_at = now + Duration::from_millis(1000);
+        assert!(actor.handle_frame(0, ack_frame(acked), acked_at).await);
+        now = acked_at + Duration::from_millis(10);
+        assert_eq!(
+            actor.hedge_budget(),
+            HEDGE_BUDGET_INITIAL + acked / HEDGE_BUDGET_DIVISOR
+        );
+        assert_eq!(
+            actor.hedge_budget(),
+            actor.hedge_bytes_sent + chunk_len as u64
+        );
+        restrict_lane(&mut actor, 0);
+        send_segment(&mut actor, now, &chunk).await;
+        let _ = try_recv_frame(rx_for(&mut rx, 0));
+        actor.lanes.get_mut(&0).unwrap().in_flight = chunk_len;
+        actor.lanes.get_mut(&1).unwrap().in_flight = 0;
+        // H = clamp(1.5 * srtt, 50 ms, 1500 ms) * factor (0.5 after wins).
+        let h = actor.hedge_delay(actor.hedge_factor);
+        actor.rto_anchor = now + h + Duration::from_millis(1);
+        actor.check_timers(now + h);
+        let extra = try_recv_frame(rx_for(&mut rx, 1)).expect("acked/10 refill enables hedge");
+        assert_eq!(extra.kind, FT_DATA);
+        assert_eq!(actor.hedge_fired, 5);
+        assert_eq!(actor.hedge_bytes_sent, 80 * 1024);
+        assert!(actor.hedge_bytes_sent <= actor.hedge_budget());
+
+        // Hard cap: a huge acked offset pins the budget at 512 KiB and a
+        // spent budget yields no hedge even though acked/10 is large.
+        actor.ack_offset = 1_000_000_000;
+        assert_eq!(actor.hedge_budget(), HEDGE_BUDGET_MAX);
+        actor.hedge_bytes_sent = HEDGE_BUDGET_MAX;
+        actor.pending_hedge = None;
+        restrict_lane(&mut actor, 0);
+        send_segment(&mut actor, now, &chunk).await;
+        let _ = try_recv_frame(rx_for(&mut rx, 0));
+        actor.lanes.get_mut(&0).unwrap().in_flight = chunk_len;
+        actor.lanes.get_mut(&1).unwrap().in_flight = 0;
+        actor.check_timers(now + Duration::from_millis(300));
+        assert!(
+            try_recv_frame(rx_for(&mut rx, 1)).is_none(),
+            "hard cap must stop hedging"
+        );
+        assert_eq!(actor.hedge_fired, 5);
+        assert!(actor.hedge_bytes_sent <= HEDGE_BUDGET_MAX);
+    }
+
+    #[tokio::test]
+    async fn hedge_disabled_single_lane_and_fin_and_once_per_segment() {
+        // Test 4: single lane never hedges; FIN is never hedged; a segment is
+        // hedged at most once.
+        let (mut actor, mut rx) = actor_with_lanes(MultipathLimits::default(), 1);
+        let t0 = Instant::now();
+        let payload = vec![0x44u8; 1024];
+        send_segment(&mut actor, t0, &payload).await;
+        let _ = try_recv_frame(rx_for(&mut rx, 0));
+        actor.lanes.get_mut(&0).unwrap().in_flight = payload.len();
+        // Keep the cumulative RTO out of the window under test.
+        actor.rto_anchor = t0 + Duration::from_secs(10);
+        actor.check_timers(t0 + Duration::from_millis(400));
+        assert!(
+            try_recv_frame(rx_for(&mut rx, 0)).is_none(),
+            "single lane must not hedge"
+        );
+        assert_eq!(actor.hedge_fired, 0);
+        // FIN is never hedged either.
+        assert!(
+            actor
+                .handle_frame(
+                    0,
+                    ack_frame(payload.len() as u64),
+                    t0 + Duration::from_millis(410)
+                )
+                .await
+        );
+        actor.on_target_eof(t0 + Duration::from_millis(420));
+        actor.flush_outbound(t0 + Duration::from_millis(420));
+        let fin = try_recv_frame(rx_for(&mut rx, 0)).expect("FIN queued");
+        assert_eq!(fin.flags & DATA_FLAG_FIN, DATA_FLAG_FIN);
+        assert!(actor.segments.is_empty());
+        // Tick before the FIN retransmission timer (500 - 420 = 80 ms < 300 ms).
+        actor.check_timers(t0 + Duration::from_millis(500));
+        assert!(try_recv_frame(rx_for(&mut rx, 0)).is_none());
+        assert_eq!(actor.hedge_fired, 0);
+
+        // Two lanes: the segment is hedged once; a still-outstanding copy
+        // (pending) or an already-copied segment never hedges the same
+        // segment again.
+        let (mut actor, mut rx) = actor_with_lanes(MultipathLimits::default(), 2);
+        let payload2 = vec![0x55u8; 1024];
+        restrict_lane(&mut actor, 0);
+        send_segment(&mut actor, t0, &payload2).await;
+        let _ = try_recv_frame(rx_for(&mut rx, 0));
+        actor.lanes.get_mut(&0).unwrap().in_flight = payload2.len();
+        actor.lanes.get_mut(&1).unwrap().in_flight = 0;
+        actor.check_timers(t0 + Duration::from_millis(300));
+        let _ = try_recv_frame(rx_for(&mut rx, 1)).expect("hedge copy");
+        // Drop the pending marker without acknowledging: the segment still has
+        // `hedge_lane` set and must not be hedged a second time.
+        actor.pending_hedge = None;
+        // Keep the cumulative RTO out of the loop: only hedge eligibility is
+        // under test here.
+        actor.rto_anchor = t0 + Duration::from_secs(10);
+        for step in 1..=5u64 {
+            actor.check_timers(t0 + Duration::from_millis(300 + step * 100));
+        }
+        assert!(try_recv_frame(rx_for(&mut rx, 0)).is_none());
+        assert!(try_recv_frame(rx_for(&mut rx, 1)).is_none());
+        assert_eq!(actor.hedge_fired, 1);
+
+        // FIN is not hedged even with two lanes and an eligible session.
+        assert!(
+            actor
+                .handle_frame(
+                    0,
+                    ack_frame(payload2.len() as u64),
+                    t0 + Duration::from_millis(800)
+                )
+                .await
+        );
+        actor.on_target_eof(t0 + Duration::from_millis(810));
+        restrict_lane(&mut actor, 0);
+        actor.flush_outbound(t0 + Duration::from_millis(810));
+        let fin = try_recv_frame(rx_for(&mut rx, 0)).expect("FIN queued");
+        assert_eq!(fin.flags & DATA_FLAG_FIN, DATA_FLAG_FIN);
+        assert!(actor.segments.is_empty());
+        actor.check_timers(t0 + Duration::from_millis(900));
+        assert!(try_recv_frame(rx_for(&mut rx, 1)).is_none());
+        assert_eq!(actor.hedge_fired, 1);
+    }
+
+    #[tokio::test]
+    async fn hedge_low_win_rate_suspends_30s() {
+        // Test 5: a window of >= 8 samples whose win rate is < 25% suspends
+        // for 30 s and clears the window; hedging resumes once it expires.
+        let (mut actor, mut rx) = actor_with_lanes(MultipathLimits::default(), 2);
+        let mut now = Instant::now();
+        let payload = vec![0x66u8; 1024];
+        let len = payload.len() as u64;
+        let mut acked = 0u64;
+        for round in 0..8 {
+            actor.hedge_pause_until = None;
+            restrict_lane(&mut actor, 0);
+            send_segment(&mut actor, now, &payload).await;
+            let _ = try_recv_frame(rx_for(&mut rx, 0));
+            actor.lanes.get_mut(&0).unwrap().in_flight = payload.len();
+            actor.lanes.get_mut(&1).unwrap().in_flight = 0;
+            let h = actor.hedge_delay(actor.hedge_factor);
+            // Keep the cumulative RTO from firing before H on later rounds.
+            actor.rto_anchor = now + h + Duration::from_millis(1);
+            actor.check_timers(now + h);
+            let _ = try_recv_frame(rx_for(&mut rx, 1)).expect("hedge copy");
+            acked += len;
+            // 400 ms after the copy > rto window -> loss.
+            let acked_at = now + h + Duration::from_millis(400);
+            assert!(actor.handle_frame(0, ack_frame(acked), acked_at).await);
+            assert_eq!(actor.hedge_losses, round + 1);
+            now = acked_at + Duration::from_millis(10);
+        }
+        let suspended_at = now - Duration::from_millis(10);
+        assert_eq!(actor.hedge_outcomes.len(), 0, "window cleared on suspend");
+        assert_eq!(
+            actor.hedge_suspend_until,
+            Some(suspended_at + Duration::from_secs(30))
+        );
+        assert_eq!(actor.hedge_fired, 8);
+        // While suspended no hedge fires, even with the pause cleared.
+        actor.hedge_pause_until = None;
+        let probe_at = suspended_at + Duration::from_secs(29);
+        restrict_lane(&mut actor, 0);
+        send_segment(&mut actor, probe_at, &payload).await;
+        let _ = try_recv_frame(rx_for(&mut rx, 0));
+        actor.lanes.get_mut(&0).unwrap().in_flight = payload.len();
+        actor.lanes.get_mut(&1).unwrap().in_flight = 0;
+        actor.rto_anchor = probe_at + Duration::from_secs(10);
+        actor.check_timers(probe_at + Duration::from_millis(300));
+        assert!(try_recv_frame(rx_for(&mut rx, 1)).is_none());
+        assert_eq!(actor.hedge_fired, 8);
+        // At/after 30 s the suspension is over and hedging works again.
+        acked += len;
+        let resume_at = suspended_at + Duration::from_secs(30);
+        assert!(actor.handle_frame(0, ack_frame(acked), resume_at).await);
+        actor.hedge_pause_until = None;
+        restrict_lane(&mut actor, 0);
+        send_segment(&mut actor, resume_at, &payload).await;
+        let _ = try_recv_frame(rx_for(&mut rx, 0));
+        actor.lanes.get_mut(&0).unwrap().in_flight = payload.len();
+        actor.lanes.get_mut(&1).unwrap().in_flight = 0;
+        // Eight losses grew the factor to the 3.0 cap; H is clamped to the
+        // 1500 ms upper bound when a 700 ms SRTT sample is present.
+        assert!((actor.hedge_factor - HEDGE_FACTOR_MAX).abs() < 1e-6);
+        let h = actor.hedge_delay(actor.hedge_factor);
+        assert_eq!(h, HEDGE_MAX_DELAY, "srtt={:?}", actor.srtt);
+        actor.rto_anchor = resume_at + h + Duration::from_millis(1);
+        actor.check_timers(resume_at + h);
+        let copy = try_recv_frame(rx_for(&mut rx, 1)).expect("hedge after suspend");
+        assert_eq!(copy.kind, FT_DATA);
+        assert_eq!(actor.hedge_fired, 9);
+
+        // A full window with >= 25% wins never suspends: 2 wins of 8 samples.
+        let (mut actor, mut rx) = actor_with_lanes(MultipathLimits::default(), 2);
+        let mut now = Instant::now();
+        let mut acked = 0u64;
+        for round in 0..8 {
+            actor.hedge_pause_until = None;
+            restrict_lane(&mut actor, 0);
+            send_segment(&mut actor, now, &payload).await;
+            let _ = try_recv_frame(rx_for(&mut rx, 0));
+            actor.lanes.get_mut(&0).unwrap().in_flight = payload.len();
+            actor.lanes.get_mut(&1).unwrap().in_flight = 0;
+            let h = actor.hedge_delay(actor.hedge_factor);
+            actor.rto_anchor = now + h + Duration::from_millis(1);
+            actor.check_timers(now + h);
+            let _ = try_recv_frame(rx_for(&mut rx, 1)).expect("hedge copy");
+            let delay = if round < 2 { 100 } else { 400 };
+            acked += len;
+            let acked_at = now + h + Duration::from_millis(delay);
+            assert!(actor.handle_frame(0, ack_frame(acked), acked_at).await);
+            now = acked_at + Duration::from_millis(10);
+        }
+        assert_eq!(actor.hedge_wins, 2);
+        assert_eq!(actor.hedge_losses, 6);
+        assert!(actor.hedge_suspend_until.is_none());
+        assert_eq!(actor.hedge_outcomes.len(), 8);
+    }
+
+    #[tokio::test]
+    async fn hedge_lane_close_and_rto_retransmit_accounting() {
+        // Test 6: hedge lane close clears the copy fields without panicking;
+        // RTO retransmission releases the hedge lane's in_flight; trimming
+        // releases both lanes.
+        let (mut actor, mut rx) = actor_with_lanes(MultipathLimits::default(), 2);
+        let t0 = Instant::now();
+        let payload = vec![0x77u8; 2048];
+        restrict_lane(&mut actor, 0);
+        send_segment(&mut actor, t0, &payload).await;
+        let _ = try_recv_frame(rx_for(&mut rx, 0));
+        actor.lanes.get_mut(&0).unwrap().in_flight = payload.len();
+        actor.lanes.get_mut(&1).unwrap().in_flight = 0;
+        actor.check_timers(t0 + Duration::from_millis(300));
+        let _ = try_recv_frame(rx_for(&mut rx, 1)).expect("hedge copy");
+        assert_eq!(actor.segments.front().unwrap().hedge_lane, Some(1));
+        // Closing the hedge lane drops the copy fields and keeps the primary.
+        let lane_closed = SessionMsg::LaneClosed { lane: 1 };
+        assert!(
+            actor
+                .handle_msg(lane_closed, t0 + Duration::from_millis(310))
+                .await
+        );
+        let seg = actor.segments.front().unwrap();
+        assert_eq!(seg.hedge_lane, None);
+        assert_eq!(seg.hedge_sent_at, None);
+        assert_eq!(seg.lane, Some(0));
+        assert!(!actor.lanes.contains_key(&1));
+        // An ACK that covers the pending hedge still finalises it normally.
+        let acked_at = t0 + Duration::from_millis(410);
+        assert!(
+            actor
+                .handle_frame(0, ack_frame(payload.len() as u64), acked_at)
+                .await
+        );
+        assert!(actor.pending_hedge.is_none());
+        assert!(actor.segments.is_empty());
+        assert_eq!(actor.lanes.get(&0).unwrap().in_flight, 0);
+
+        // RTO retransmission after a hedge: releases the hedge lane's copy and
+        // moves the primary copy; both lanes settle at zero after the ACK.
+        let (mut actor, mut rx) = actor_with_lanes(MultipathLimits::default(), 2);
+        let t0 = Instant::now();
+        let payload = vec![0x88u8; 2048];
+        let len = payload.len();
+        restrict_lane(&mut actor, 0);
+        send_segment(&mut actor, t0, &payload).await;
+        let _ = try_recv_frame(rx_for(&mut rx, 0));
+        actor.lanes.get_mut(&0).unwrap().in_flight = len;
+        actor.lanes.get_mut(&1).unwrap().in_flight = 0;
+        // Hedge at H = 300 ms; RTO is also due at 300 ms from `rto_anchor`
+        // == t0, but the tick that sends the hedge copy defers the RTO.
+        actor.check_timers(t0 + Duration::from_millis(300));
+        let copy = try_recv_frame(rx_for(&mut rx, 1)).expect("hedge copy");
+        assert_eq!(copy.kind, FT_DATA);
+        assert_eq!(actor.hedge_fired, 1);
+        assert_eq!(actor.manager.stats.retransmits.load(Ordering::Relaxed), 0);
+        // The next wake (now + 10 ms retry) performs the cumulative RTO
+        // retransmission; lane 0 and lane 1 tie at `in_flight == len`, so the
+        // lowest id (lane 0) is chosen, but the hedge copy is released from
+        // lane 1 and the primary copy previously on lane 0 is released too.
+        actor.check_timers(t0 + Duration::from_millis(310));
+        assert_eq!(actor.manager.stats.retransmits.load(Ordering::Relaxed), 1);
+        let seg = actor.segments.front().unwrap();
+        assert!(seg.retransmitted, "RTO retransmission marks the segment");
+        assert_eq!(seg.hedge_lane, None);
+        assert_eq!(seg.hedge_sent_at, None);
+        assert!(
+            actor.pending_hedge.is_some(),
+            "pending stays for ACK judgement"
+        );
+        assert_eq!(actor.rto, Duration::from_millis(600));
+        let new_lane = seg.lane.unwrap();
+        assert_eq!(new_lane, 0, "tie at equal in_flight picks lane 0");
+        assert_eq!(actor.lanes.get(&0).unwrap().in_flight, len);
+        assert_eq!(actor.lanes.get(&1).unwrap().in_flight, 0);
+        // Further timer ticks (next RTO is 600 ms away) neither re-hedge the
+        // segment nor add a copy.
+        for step in 1..=4u64 {
+            actor.check_timers(t0 + Duration::from_millis(300 + step * 50));
+        }
+        assert_eq!(actor.hedge_fired, 1);
+        // Trim releases the new primary lane; both lanes end at zero.
+        assert!(
+            actor
+                .handle_frame(
+                    0,
+                    ack_frame(payload.len() as u64),
+                    t0 + Duration::from_millis(900)
+                )
+                .await
+        );
+        assert_eq!(actor.lanes.get(&0).unwrap().in_flight, 0);
+        assert_eq!(actor.lanes.get(&1).unwrap().in_flight, 0);
+        assert!(actor.segments.is_empty());
+    }
+
+    #[tokio::test]
+    async fn hedge_dedup_receiver_delivers_once() {
+        // Test 7: receiver receives the same offset twice (primary + copy)
+        // and delivers the bytes exactly once.
+        let uuid = Uuid::new_v4();
+        let (port, target_task) = start_target(|mut stream| {
+            Box::pin(async move {
+                let mut data = Vec::new();
+                stream.read_to_end(&mut data).await.unwrap();
+                data
+            })
+        })
+        .await;
+        let context = new_context(uuid).await;
+        let conn_id = [61u8; 16];
+        let (mut lane0, mut buf0, _t0) = open_session(&context, uuid, port, conn_id).await;
+        let (mut lane1, _buf1, _t1) = join_lane(&context, uuid, port, conn_id, 1).await;
+        let payload: Vec<u8> = (0..16384u32).map(|i| (i % 251) as u8).collect();
+        // Primary copy on lane 0, hedged copy on lane 1 (same offset/payload).
+        lane0
+            .write_all(&encode_data(0, 0, 0, &payload))
+            .await
+            .unwrap();
+        lane1
+            .write_all(&encode_data(0, 0, 0, &payload))
+            .await
+            .unwrap();
+        lane0
+            .write_all(&encode_data(payload.len() as u64, DATA_FLAG_FIN, 0, &[]))
+            .await
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let frame = tokio::time::timeout_at(deadline, read_frame(&mut lane0, &mut buf0))
+                .await
+                .unwrap();
+            if frame.kind == FT_ACK && be_u64(&frame.payload[..8]).unwrap() == payload.len() as u64
+            {
+                break;
+            }
+        }
+        let got = tokio::time::timeout(Duration::from_secs(5), target_task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.len(), payload.len(), "duplicate copy must be trimmed");
+        assert_eq!(got, payload);
+        assert_eq!(
+            context
+                .state
+                .multipath
+                .stats
+                .data_dropped
+                .load(Ordering::Relaxed),
+            1,
+            "second copy is dropped by receiver clipping"
+        );
+    }
+
+    #[test]
+    fn hedge_closed_log_line_appends_hedge_fields() {
+        // Test 9: the single `multipath session closed` line keeps its
+        // key=value fields and appends hedges/hedge_bytes/hedge_wins/
+        // hedge_losses without adding a log line.
+        use std::collections::BTreeMap;
+        use std::sync::{Arc as StdArc, Mutex as StdMutex};
+        use tracing::field::{Field, Visit};
+        use tracing::{Event, Subscriber};
+        use tracing_subscriber::layer::{Context as LayerContext, Layer, SubscriberExt};
+
+        #[derive(Default)]
+        struct Fields {
+            values: BTreeMap<String, String>,
+        }
+        impl Visit for Fields {
+            fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+                self.values
+                    .insert(field.name().to_owned(), format!("{value:?}"));
+            }
+            fn record_u64(&mut self, field: &Field, value: u64) {
+                self.values
+                    .insert(field.name().to_owned(), value.to_string());
+            }
+            fn record_i64(&mut self, field: &Field, value: i64) {
+                self.values
+                    .insert(field.name().to_owned(), value.to_string());
+            }
+            fn record_str(&mut self, field: &Field, value: &str) {
+                self.values
+                    .insert(field.name().to_owned(), value.to_owned());
+            }
+        }
+        struct Capture(StdArc<StdMutex<Vec<BTreeMap<String, String>>>>);
+        impl<S: Subscriber> Layer<S> for Capture {
+            fn on_event(&self, event: &Event<'_>, _context: LayerContext<'_, S>) {
+                let mut fields = Fields::default();
+                event.record(&mut fields);
+                self.0.lock().unwrap().push(fields.values);
+            }
+        }
+        let captured = StdArc::new(StdMutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::registry().with(Capture(captured.clone()));
+        let (mut actor, _rx) = actor_with_lanes(MultipathLimits::default(), 1);
+        actor.hedge_fired = 3;
+        actor.hedge_bytes_sent = 4096;
+        actor.hedge_wins = 2;
+        actor.hedge_losses = 1;
+        tracing::subscriber::with_default(subscriber, move || actor.finish());
+        let lines = captured.lock().unwrap();
+        let closed: Vec<_> = lines
+            .iter()
+            .filter(|fields| {
+                fields
+                    .get("message")
+                    .is_some_and(|m| m.contains("multipath session closed"))
+            })
+            .collect();
+        assert_eq!(closed.len(), 1, "exactly one closed line");
+        let line = closed[0];
+        for key in [
+            "conn_id",
+            "user",
+            "reason",
+            "up_bytes",
+            "down_bytes",
+            "hedges",
+            "hedge_bytes",
+            "hedge_wins",
+            "hedge_losses",
+        ] {
+            assert!(line.contains_key(key), "missing field {key} in {line:?}");
+        }
+        assert_eq!(line.get("hedges").map(String::as_str), Some("3"));
+        assert_eq!(line.get("hedge_bytes").map(String::as_str), Some("4096"));
+        assert_eq!(line.get("hedge_wins").map(String::as_str), Some("2"));
+        assert_eq!(line.get("hedge_losses").map(String::as_str), Some("1"));
+        assert_eq!(line.get("reason").map(String::as_str), Some("complete"));
     }
 }
