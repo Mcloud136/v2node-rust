@@ -2,6 +2,32 @@
 
 > 版本策略：功能/优化发布使用正式语义版本号；`-rc` 仅用于漏洞/缺陷修复的候选版本。
 
+## v0.2.9 - 2026-12-26
+
+发送端 Hedge（头部阻塞段自适应竞速）版本：按 `MClash/docs/multipath-server-contract.md` §4.7（2026-12-26 修订 2）与 `docs/multipath-hedge-design-2026-12-26.md` §2–§3 在服务端 `SessionActor` 实现下载方向（目标 → 客户端）的队头段自适应竞速。帧格式与线上字节不变（仍 ver=1，Hedge 副本就是同 offset、同 payload、`flags=0` 的普通 DATA 帧），不改变 command 1/2 与 UDP 行为，无新增配置项，v0.2.8 配置、客户端与旧客户端可直接升级。
+
+### 变更（`src/multipath.rs`）
+
+- **常量**：`HEDGE_MIN_DELAY=50 ms`、`HEDGE_MAX_DELAY=1500 ms`、`HEDGE_INITIAL_DELAY=300 ms`、`HEDGE_BUDGET_INITIAL=64 KiB`、`HEDGE_BUDGET_DIVISOR=10`、`HEDGE_BUDGET_MAX=512 KiB`、`HEDGE_FACTOR_MIN/MAX=0.5/3.0`、`HEDGE_WIN_FACTOR=0.8`、`HEDGE_LOSS_FACTOR=1.25`、`HEDGE_SUSPEND_WINDOW=16`、`HEDGE_SUSPEND_MIN_SAMPLES=8`、`HEDGE_SUSPEND_WIN_RATE=25%`、`HEDGE_SUSPEND_DURATION=30 s`。
+- **状态**：`OutSegment` 新增 `hedge_lane`、`hedge_sent_at`、`retransmitted`、`hedged`；`SessionActor` 新增 `srtt`、`hedge_factor`、`hedge_bytes_sent`、`hedge_fired`、`hedge_wins`、`hedge_losses`、`hedge_outcomes`、`pending_hedge`、`hedge_pause_until`、`hedge_suspend_until`；`MultipathStats` 新增 `hedges/hedge_bytes/hedge_wins/hedge_losses` 四个 `AtomicU64`。
+- **RTT 采样**：`handle_ack` 在 trim 前取本次新确认段中最后一个 `!retransmitted && hedge_lane.is_none() && sent_at.is_some()` 的段做 Karn 式采样，`srtt = (srtt*7 + sample)/8`，首样本直接赋值。
+- **触发（`check_timers` 内，RTO 判定前）**：`maybe_hedge` 仅在 ≥2 条 lane、队头段为非空 DATA、未 hedge 过且无 `pending_hedge`、未处于暂停/挂起、等待 ≥ `H = clamp(1.5*SRTT*factor, 50 ms, 1500 ms)`（无样本用 300 ms 基准）且 `hedge_bytes_sent + len <= min(512 KiB, 64 KiB + acked/10)` 时，在除主 lane 外 `in_flight` 最小的 lane 上 `try_send` 同 offset 副本；副本计入该 lane `in_flight`，不改变主 `lane/sent_at/rto_anchor/rto`，不计入 `retransmits`；同一 tick 发送副本时把累计 RTO 重传推迟到下次唤醒。
+- **结果判定（`handle_ack`，trim 与 RTO 重置之前）**：`pending_hedge.offset_end <= ack` 时，`elapsed <= max(prev_rto, 50 ms)` 判赢（`wins+1`、`factor ×0.8`），否则判输（`losses+1`、`factor ×1.25` 并暂停 `H`）；结果压入 16 样本滚动窗口，样本 ≥8 且 `wins*4 < samples` 时暂停 30 s 并清空窗口。
+- **清理与记账**：`trim_segments` 整段弹出/前部裁剪时同时扣减主 lane 与 hedge lane 的 `in_flight`（整段 `len` / 裁剪 `trim`）；RTO 重传置 `retransmitted=true`、先扣减 hedge lane 并清空 `hedge_lane/hedge_sent_at`（`pending_hedge` 保留待 ACK 判定；主 lane 的 `in_flight` 同 lane 重传也正确扣减）；`LaneClosed` 若 `seg.hedge_lane == Some(closed)` 清空副本字段；`next_deadline` 在队头段满足非时间条件时收紧到 `sent_at + H`。
+- **可观测**：不新增日志行；仅现有唯一一行 `multipath session closed`（info）追加 `hedges/hedge_bytes/hedge_wins/hedge_losses` 四个字段。不新增配置项/HTTP 端点。生产代码零 `unsafe`、无新增 `unwrap/expect`。
+
+### 测试
+
+- 新增 9 项（`src/multipath.rs`，覆盖设计文档 §5 服务端 1–9）：`hedge_fires_head_segment_copy_on_other_lane_after_delay`、`hedge_win_lowers_delay_and_counts`、`hedge_loss_raises_delay_with_pause`、`hedge_budget_cap_and_ratio_refill`、`hedge_disabled_single_lane_and_fin_and_once_per_segment`、`hedge_low_win_rate_suspends_30s`、`hedge_lane_close_and_rto_retransmit_accounting`、`hedge_dedup_receiver_delivers_once`、`hedge_closed_log_line_appends_hedge_fields`。
+- 本机 Windows：`cargo fmt --check` 通过；`cargo clippy --all-targets --offline -- -D warnings` 通过；`cargo test --offline --bin v2node-rust multipath::` **30 passed / 0 failed**（既有 21 项 + 新增 9 项）。本机全量 `cargo test --offline` 中 11 项 config/node spool 测试因本机 `%TEMP%` ACL 失败（与改动无关，既有问题）；lib 17 passed。
+- 221 Linux 门禁与 221 制品构建**未执行**：本轮本机网络无法到达 192.168.1.221（ping/22/8089 均超时，路由 192.168.12.0/22 不通）。Linux amd64 static-pie 制品改由本机 `cargo zigbuild`（zig 0.17.1，musl，`RUSTFLAGS="-C relocation-model=pie -C link-arg=-static-pie -C link-arg=-pie"`）交叉构建，ELF 校验 `e_type=3`、无 PT_INTERP，形态与 v0.2.8 一致。
+- 实测（本地隔离栈 / srv85）：待主会话验收时补充。
+
+### 已知限制
+
+- 契约 §4.6 未变部分继续有效；仅 XHTTP stream-up；v1 仅 TCP；真实 Cloudflare 前端边界与多入口 lane 分散尚未验证。
+- 221 上的 Linux 门禁（fmt/clippy/test）待 221 可达后补跑；本版 Linux 制品为 Windows 交叉构建（未经 221 原生测试）。
+
 ## v0.2.8 - 2026-12-26
 
 资源上限修订版本：按 `MClash/docs/multipath-server-contract.md` 2026-12-26 修订，把每会话 lane 上限从 4 提升到 8，并重算每会话预留与进程预算；空闲会话最后一条 lane 关闭后 TTL 从 45 s 缩短到 5 s，加快内存回收。帧格式与线上字节不变（仍 ver=1），不改变 command 1/2 与 UDP 行为，无新增配置项，v0.2.7 配置与客户端可直接升级。

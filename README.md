@@ -1,6 +1,6 @@
 # v2node-rust
 
-> 当前发布：**v0.2.8**（2026-12-26） · [GitHub Release](https://github.com/Mcloud136/v2node-rust/releases/tag/v0.2.8)
+> 当前发布：**v0.2.9**（2026-12-26） · [GitHub Release](https://github.com/Mcloud136/v2node-rust/releases/tag/v0.2.9)
 
 基于 Rust 的 V2Board v2node 节点端，独立于 Go 版 `v2node` 仓库。节点在 Rust 内直接实现所需的 VLESS 服务端协议子集，不依赖、不调用 Go xray-core。
 
@@ -9,7 +9,7 @@
 ## 已实现（M1 / v0.2.4）
 
 - VLESS over WebSocket，TCP 与 UDP 转发
-- VLESS command 3 多路径隧道（v0.2.7 新增，v0.2.8 把 lane 上限调到 8 并缩短空闲回收 TTL；MClash 客户端配套）：单条逻辑 TCP 流跨最多 8 条 XHTTP stream-up lane 聚合；旧客户端与未启用 command 3 的客户端不受影响，详见下文「多路径隧道（command 3）」
+- VLESS command 3 多路径隧道（v0.2.7 新增，v0.2.8 把 lane 上限调到 8 并缩短空闲回收 TTL，v0.2.9 新增发送端 Hedge 头部阻塞段竞速；MClash 客户端配套）：单条逻辑 TCP 流跨最多 8 条 XHTTP stream-up lane 聚合；旧客户端与未启用 command 3 的客户端不受影响，详见下文「多路径隧道（command 3）」
 - XHTTP stream-up 入口与 `xhttp_gateway`：Xray 仅负责传输，Rust Bridge 负责鉴权、用户同步、限速与流量记账
 - TLS 终止：`cert_mode` 支持 `none` / `file` / `self` / `remote` / `dns` / `http`，证书热重载、SNI 校验
 - ACME：Let's Encrypt + Cloudflare，HTTP-01 与 DNS-01 签发并热加载
@@ -21,9 +21,9 @@
 - WebSocket Upgrade 能力令牌：每节点独立 HMAC、Host/path/Key/时间/nonce 绑定、双密钥轮换、默认 `off`
 - 稳定性：有界 SIGTERM 排水与停机 counters 冲洗、连接上限热调整、429/5xx 退避与重复 uid 聚合、DNS 正/负缓存与 Happy Eyeballs、WS 半关闭排水、Bridge 热更新、TCP keepalive
 
-## 多路径隧道（command 3，v0.2.7 新增 / v0.2.8 上限修订）
+## 多路径隧道（command 3，v0.2.7 新增 / v0.2.8 上限修订 / v0.2.9 Hedge）
 
-v0.2.7 在 VLESS 层新增 `command = 3`（`VLESS_CMD_MULTIPATH`），配合 MClash 客户端把**一条逻辑 TCP 流**拆到多条独立 XHTTP stream-up 连接（lane）上并行传输，用于单流吞吐聚合与单 lane 故障续传。v0.2.8 按 `MClash/docs/multipath-server-contract.md` 2026-12-26 修订把 per-session lane 上限 4→8、预留 8→10 MiB/会话（预算 256→320 MiB）、空闲会话最后 lane 关闭 TTL 45→5 s；帧格式与线上字节不变（仍 ver=1）。协议与行为以该契约（FROZEN）为准；服务端实现位于 `src/multipath.rs`，`src/vless.rs` 仅在命令分派处新增 command 3 分支，command 1/2 与 UDP 路径字节级不变。
+v0.2.7 在 VLESS 层新增 `command = 3`（`VLESS_CMD_MULTIPATH`），配合 MClash 客户端把**一条逻辑 TCP 流**拆到多条独立 XHTTP stream-up 连接（lane）上并行传输，用于单流吞吐聚合与单 lane 故障续传。v0.2.8 按 `MClash/docs/multipath-server-contract.md` 2026-12-26 修订把 per-session lane 上限 4→8、预留 8→10 MiB/会话（预算 256→320 MiB）、空闲会话最后 lane 关闭 TTL 45→5 s；v0.2.9 按契约 §4.7 在服务端 `SessionActor` 增加发送端 Hedge（头部阻塞段自适应竞速：队头段等待超过自适应阈值 H 后在另一条健康 lane 发同 offset DATA 副本，带每会话字节预算与胜率暂停）；帧格式与线上字节不变（仍 ver=1）。协议与行为以该契约（FROZEN）为准；服务端实现位于 `src/multipath.rs`，`src/vless.rs` 仅在命令分派处新增 command 3 分支，command 1/2 与 UDP 路径字节级不变。
 
 ### 能力
 
@@ -54,7 +54,7 @@ v0.2.7 在 VLESS 层新增 `command = 3`（`VLESS_CMD_MULTIPATH`），配合 MCl
 - v1 仅 TCP 目标；一个会话一条目标 TCP 连接。
 - **旧客户端连新服务端**：不会发 command 3，command 1/2 行为不变；**新客户端连旧服务端**：未知 command 3 直接关闭连接（不回字节），客户端自动回退 command 1 并做负缓存。
 - 单核/低算力节点上 L 条 lane 共享同一 CPU，实测多路径吞吐可能低于 command 1 单连接（约 −30%），多核节点才有聚合收益；部署前请按节点核数评估。
-- 验收覆盖、实测数字与尚未覆盖项（真实 Cloudflare 边界需源站部署在 CF 前端后验证）见 [v0.2.8 发布说明](docs/release-notes-0.2.8.md) 与 [v0.2.7 发布说明](docs/release-notes-0.2.7.md)。
+- 验收覆盖、实测数字与尚未覆盖项（真实 Cloudflare 边界需源站部署在 CF 前端后验证）见 [v0.2.9 发布说明](docs/release-notes-0.2.9.md)、[v0.2.8 发布说明](docs/release-notes-0.2.8.md) 与 [v0.2.7 发布说明](docs/release-notes-0.2.7.md)。
 
 ## 性能对比
 
@@ -111,9 +111,9 @@ v2node-rust-linux-amd64.tar.gz
 v2node-rust-linux-arm64.tar.gz
 ```
 
-> 当前 v0.2.8 Release 仅提供 **linux-amd64**；arm64 资产暂未提供（后续按需）。
+> 当前 v0.2.9 Release 仅提供 **linux-amd64**；arm64 资产暂未提供（后续按需）。
 
-压缩包内至少包含 `v2node-rust`，可附带 `gen_x25519`、`vless_probe`、`xhttp_gateway`、`config.example.json`。版本号策略：功能/优化发布使用正式语义版本号（如 `0.2.8`）；`-rc` 仅用于漏洞/缺陷修复候选。本地打包示例：
+压缩包内至少包含 `v2node-rust`，可附带 `gen_x25519`、`vless_probe`、`xhttp_gateway`、`config.example.json`。版本号策略：功能/优化发布使用正式语义版本号（如 `0.2.9`）；`-rc` 仅用于漏洞/缺陷修复候选。本地打包示例：
 
 ```bash
 mkdir -p dist
@@ -127,7 +127,7 @@ tar -czf dist/v2node-rust-linux-amd64.tar.gz \
 # 默认仓库是 Mcloud136/v2node-rust；如你的仓库不同请设置
 export V2NODE_RUST_REPO=owner/v2node-rust
 sudo -E bash script/install.sh   # 最新版
-sudo -E bash script/install.sh 0.2.8
+sudo -E bash script/install.sh 0.2.9
 ```
 
 若 GitHub 不可达，直接用 `--local` 安装已上传的构建产物。
@@ -138,7 +138,7 @@ sudo -E bash script/install.sh 0.2.8
 v2node-rust              # 管理菜单
 v2node-rust install      # 安装（透传 install.sh 参数）
 v2node-rust update       # 更新到最新版
-v2node-rust update 0.2.8 # 更新到指定版本
+v2node-rust update 0.2.9 # 更新到指定版本
 v2node-rust start|stop|restart|status
 v2node-rust enable|disable
 v2node-rust log
@@ -256,6 +256,7 @@ bash tests/e2e_acme_real.sh
 
 ## 文档
 
+- [v0.2.9 发布说明](docs/release-notes-0.2.9.md)（发送端 Hedge 头部阻塞段自适应竞速）
 - [v0.2.8 发布说明](docs/release-notes-0.2.8.md)（多路径 lane 上限 8、10 MiB/会话预留、空闲最后 lane 5 s TTL）
 - [v0.2.7 发布说明](docs/release-notes-0.2.7.md)（VLESS command 3 多路径隧道）
 - [完善推进计划](docs/improvement-plan.md)（当前进度载体）
