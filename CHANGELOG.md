@@ -24,7 +24,7 @@
 - 新增 `idle_last_lane_frees_in_5s_while_busy_keeps_45s`（缩短 limits：`last_lane_idle_ttl=200 ms`、`last_lane_ttl=2 s`）：①空闲会话最后 lane 断开后在 ~200 ms 级回收、`reserved_bytes` 归零；非最后 lane 断开不触发 TTL；②有在途未确认数据（乱序 gap）的会话最后 lane 断开后不被 idle TTL 回收，在 busy TTL 内可被 `JOIN` 重连恢复并完成；③半关闭（已收客户端 FIN）会话最后 lane 断开后同样保留到 busy TTL，最终回收且 `reserved_bytes` 归零。
 - 现有 `all_lanes_gone_reclaims_after_ttl` 为完全空闲会话显式设置 `last_lane_idle_ttl=200 ms`；`thirty_concurrent_sessions_within_quota_and_cleanup` 断言 `30 * SESSION_RESERVATION`（300 MiB ≤ 320 MiB）；`quota_rejects_extra_sessions`（max_sessions=1）行为不变。
 - 221 构建机（Linux 32 vCPU）：`cargo fmt -- --check` 通过；`RUSTFLAGS="-C link-arg=-lstdc++" cargo clippy --all-targets --offline -- -D warnings` 通过；`RUSTFLAGS="-C link-arg=-lstdc++" cargo test --offline` 通过——主二进制 **197 passed / 0 failed / 1 ignored**（v0.2.7 为 194，+3 项新增），lib 17 passed，xhttp_gateway 5 passed；multipath 模块 21 项测试全绿。本机 Windows：`cargo fmt --check`、`cargo clippy --all-targets --offline -- -D warnings` 通过。
-- 8 lane 吞吐、内存回收收益与联调实测**待主会话补充**（发布说明同步注明）。
+- 实测（2026-12-26 主会话验收）：本地隔离栈（v0.2.8 debug + MClash beta.7 debug）64 MiB 下行 0.258 s / 248.1 MiB/s（复测 0.232 s / 276.2 MiB/s），客户端 `lane joined lane=1..7` 共 8 lane、服务端 7 次 `lane joined` 至 `lanes=8`，`reason="complete" down_bytes=67108874`；空闲会话 lane 断开后客户端 5.000 s `reason=Some(Timeout)`、服务端 `reason="timeout" up_bytes=0 down_bytes=0`；8/16 MiB 亦完整。srv85 生产 v0.2.8：beta.7 发布资产 8 MiB Range 完整（206，15.33 s，0.52 MiB/s，客户端 7 lane，服务端 `complete` `down_bytes=8405473`）；24 MiB Range 客户端分阶段 JOIN 到 8 lane、服务端 `down_bytes=16,386,331` 后 `timeout`（链路 0.02–0.5 MiB/s 未在 120 s 内完成，curl 283 s 终止）；启动日志 `max_lanes=8 memory_budget=335544320 last_lane_ttl=45 last_lane_idle_ttl=5`。真实 WAN 的 8 vs 4 吞吐对比当日未能取得（详见 `docs/release-notes-0.2.8.md`）。
 
 ### 已知限制
 
