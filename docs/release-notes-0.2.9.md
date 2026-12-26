@@ -17,9 +17,17 @@
 - `MClash/docs/multipath-server-contract.md` §4.7「发送端 Hedge（队列头部阻塞段自适应竞速，2026-12-26 修订 2）」。
 - `docs/multipath-hedge-design-2026-12-26.md` §2 常量、§3 状态与规则、§5 服务端测试 1–9。
 
-## 实测
+## 实测（2026-12-26 主会话验收）
 
-- 本地隔离栈 / srv85 生产实测与对比数据**待主会话验收时补充**。
+- **本地隔离栈（v0.2.9 debug 服务端 + MClash beta.8 debug 客户端 + `bridge_ts.py` 注入慢 lane + `tcp_bench_paced.py`）**：
+  - 慢主 lane 下行（`--slow-ordinal 1 --slow-delay-ms 400 --slow-after 4`，目标 1.5 MiB/s 节流，16 MiB）：服务端 `conn_id=b553e496` `reason="complete" down_bytes=16777226 hedges=33 hedge_bytes=509902 hedge_wins=33 hedge_losses=0`；预算硬上限 512 KiB 生效（509,902 B ≤ 524,288 B），33 次副本全部在 `max(prev_rto,50ms)` 内被确认（赢）。客户端 info 日志同会话 `lanes=8 hedges=0`（上传方向无慢 lane）。
+  - 正常全速 64 MiB 8 lane 下行（`v0.2.9` + `beta.8`，回环）：0.277 s / 231.3 MiB/s，服务端 `hedges=0`、客户端 `hedges=0`——正常链路不误触发、无额外流量、无回归。
+  - 慢上行 lane（`--slow-up-ordinal 1 --slow-up-delay-ms 300`，8 MiB 上传）验证客户端对称 hedge：客户端 `lanes=8 hedges=32 hedge_bytes=524288 hedge_wins=25 hedge_losses=7`（额度钉在 512 KiB 上限），服务端同会话 `hedges=1 hedge_bytes=10 hedge_wins=0 hedge_losses=1`（服务端下行仅 10 B 的 FIN 段被 hedge 一次判负）。
+  - 单测 30/30（multipath，既有 21 + 新增 9）；本地 debug 栈无 panic、无内存越界。
+- **srv85 生产 v0.2.9**（2026-12-26 15:08 UTC 部署，PID 2188862；备份 `v2node-rust.bak-0.2.8-20261226-230649` sha256 `ae8d18b9…`；四服务 active）：
+  - beta.8 发布资产（`MClashCore.exe` `15e1ce36…` 之前的 beta.8 内核 21,092,864 B）经本机 7890 对 `speed.cloudflare.com` 2 MiB 下载（31.1 s，约 0.066 MiB/s，慢链路）：客户端 info 日志可见 `multipath session started proxy="HK-9" planned_lanes=8` → `lane joined lane=1 proxy="HK-10" lanes=2` → `lane=3 proxy="HK-2" lanes=3` → `lane=2 proxy="HK-1" lanes=4` → `session ended reason="Clean" lanes=4 bytes_up=697 bytes_down=2106224 hedges=0 duration_ms=29395`；服务端同会话 `conn_id=176358ec reason="complete" up_bytes=697 down_bytes=2106224 hedges=17 hedge_bytes=269583 hedge_wins=16 hedge_losses=1`（预算 64 KiB + 2,106,224/10 ≈ 268.7 KiB，用量 269,583 B 接近该额度；16/17 副本赢）。
+  - 自部署至 23:27 本地时间共 52 个会话（complete 37、timeout 14、internal_error 1）：`hedges_sum=17`、`hedge_bytes_sum=269,583`、`down_bytes_sum=10,069,677`（额外流量 2.7%，且仅来自唯一的 2 MiB 慢会话；其余 51 个短会话 hedge 恒为 0）。
+- 说明：以上为单次/单链路样本；真实 YouTube 播放期间客户端 lane 可见性（请求页 `HK-x ×N`）需等用户下次播放时验证（验收当时桌面已锁屏，无法操作 GUI 截图）。
 
 ## 验证
 
@@ -55,5 +63,5 @@
 ## 尚未覆盖
 
 - 221 构建机原生 Linux `cargo fmt --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test --offline` 门禁（本轮 221 不可达，需补跑）。
-- 本地隔离栈（节流/丢段注入下 hedge 触发、`hedge_wins>0`、`hedge_bytes/ack_bytes` 预算内）与 srv85 生产 v0.2.9 验收数据（待主会话补充）。
+- 真实 YouTube 播放场景下请求页/最近请求的 `HK-x ×N` lane 可见性截图（需 GUI 解锁时验证）。
 - 真实 Cloudflare 前端的空闲 >130 s / GOAWAY / 429 边界与多 CF 域名入口的 lane 分散/整入口回退（同 v0.2.8，尚未验证）。

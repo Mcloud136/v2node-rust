@@ -21,7 +21,7 @@
 - 新增 9 项（`src/multipath.rs`，覆盖设计文档 §5 服务端 1–9）：`hedge_fires_head_segment_copy_on_other_lane_after_delay`、`hedge_win_lowers_delay_and_counts`、`hedge_loss_raises_delay_with_pause`、`hedge_budget_cap_and_ratio_refill`、`hedge_disabled_single_lane_and_fin_and_once_per_segment`、`hedge_low_win_rate_suspends_30s`、`hedge_lane_close_and_rto_retransmit_accounting`、`hedge_dedup_receiver_delivers_once`、`hedge_closed_log_line_appends_hedge_fields`。
 - 本机 Windows：`cargo fmt --check` 通过；`cargo clippy --all-targets --offline -- -D warnings` 通过；`cargo test --offline --bin v2node-rust multipath::` **30 passed / 0 failed**（既有 21 项 + 新增 9 项）。本机全量 `cargo test --offline` 中 11 项 config/node spool 测试因本机 `%TEMP%` ACL 失败（与改动无关，既有问题）；lib 17 passed。
 - 221 Linux 门禁与 221 制品构建**未执行**：本轮本机网络无法到达 192.168.1.221（ping/22/8089 均超时，路由 192.168.12.0/22 不通）。Linux amd64 static-pie 制品改由本机 `cargo zigbuild`（zig 0.17.1，musl，`RUSTFLAGS="-C relocation-model=pie -C link-arg=-static-pie -C link-arg=-pie"`）交叉构建，ELF 校验 `e_type=3`、无 PT_INTERP，形态与 v0.2.8 一致。
-- 实测（本地隔离栈 / srv85）：待主会话验收时补充。
+- 实测（2026-12-26 主会话验收）：本地隔离栈（v0.2.9 debug 服务端 + MClash beta.8 debug 客户端 + `bridge_ts.py` 慢 lane 注入）——慢主 lane 16 MiB 下行 `hedges=33 hedge_bytes=509902 hedge_wins=33 hedge_losses=0`（512 KiB 预算上限生效）、正常 64 MiB 8 lane 下行 0.277 s / 231.3 MiB/s 且 `hedges=0`（不误触发）；慢上行 lane 8 MiB 上传客户端 `hedges=32 hedge_bytes=524288 hedge_wins=25 hedge_losses=7`（对称性）。srv85 生产 v0.2.9（2026-12-26 15:08 UTC 部署，备份 `*.bak-0.2.8-20261226-230649`）：经 beta.8 2 MiB 慢链路下载客户端 `lanes=4`、服务端 `hedges=17 hedge_bytes=269583 hedge_wins=16 hedge_losses=1`（约 2.7% 额外流量）；部署后 52 个会话合计 `hedges_sum=17`（仅来自该 2 MiB 会话，其余短会话恒 0）。221 原生 Linux 门禁待补跑（本轮 221 不可达，Linux 制品由本机 zigbuild 交叉构建并在 srv85 校验 `--version`/sha256）。
 
 ### 已知限制
 
