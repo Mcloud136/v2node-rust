@@ -3856,6 +3856,141 @@ mod integration_tests {
         assert_eq!(reply.len(), 80);
     }
 
+    #[tokio::test]
+    async fn join_after_completed_race_winner_is_rejected_as_unknown_session() {
+        // Regression for the client connect-race + immediate JOIN scenario
+        // (contract §4.8, MClash beta.9): the winner session completes its
+        // short request and is reclaimed (Clean) before the client's JOIN
+        // arrives; the JOIN must get REJECT code=4 (unknown_session), and the
+        // other race-loser sessions must remain unaffected.
+        let uuid = Uuid::new_v4();
+        // Multi-connection short-response target: reads the request until FIN,
+        // replies once and closes, so the winner session can complete while the
+        // two race-loser sessions keep their target connections open.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let target_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut data = Vec::new();
+                    if stream.read_to_end(&mut data).await.is_err() {
+                        return;
+                    }
+                    let _ = stream.write_all(b"ok").await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+        let context = new_context(uuid).await;
+
+        // Race losers: two other HELLOs with their own conn_ids for the same
+        // target; they are dropped without RST and must not affect the winner.
+        let loser_a = [31u8; 16];
+        let loser_b = [32u8; 16];
+        let (lane_a, _ba, _ta) = open_session(&context, uuid, port, loser_a).await;
+        let (lane_b, _bb, _tb) = open_session(&context, uuid, port, loser_b).await;
+        assert_eq!(context.state.multipath.session_count(), 2);
+
+        // Winner: HELLO -> ACCEPT -> request "GET" + FIN -> target replies "ok"
+        // and closes -> server FIN -> client ACKs everything -> session
+        // completes and is reclaimed before any JOIN can arrive.
+        let winner = [33u8; 16];
+        let (mut lane0, mut buf0, _t0) = open_session(&context, uuid, port, winner).await;
+        assert_eq!(context.state.multipath.session_count(), 3);
+        lane0
+            .write_all(&encode_data(0, 0, 0, b"GET"))
+            .await
+            .unwrap();
+        lane0
+            .write_all(&encode_data(3, DATA_FLAG_FIN, 0, &[]))
+            .await
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let mut reply = Vec::new();
+        let fin_offset = loop {
+            let frame = tokio::time::timeout_at(deadline, read_frame(&mut lane0, &mut buf0))
+                .await
+                .unwrap();
+            match frame.kind {
+                FT_DATA if frame.flags & DATA_FLAG_FIN != 0 => break frame.offset,
+                FT_DATA => {
+                    reply.extend_from_slice(&frame.payload);
+                    let ack = encode_ack(reply.len() as u64, MAX_RECV_WINDOW);
+                    lane0.write_all(&ack).await.unwrap();
+                }
+                _ => {}
+            }
+        };
+        assert_eq!(reply, b"ok");
+        assert_eq!(fin_offset, 2);
+        lane0
+            .write_all(&encode_ack(fin_offset, MAX_RECV_WINDOW))
+            .await
+            .unwrap();
+        // Wait until the winner session is reclaimed; the client's JOIN for it
+        // then lands on a closed session id.
+        assert!(
+            wait_until(Duration::from_secs(5), || {
+                context.state.multipath.session_count() == 2
+            })
+            .await,
+            "completed winner session should be reclaimed"
+        );
+        // A JOIN for the already-completed winner conn_id gets REJECT code=4.
+        let (mut late_join, _tj) = open_lane(&context, uuid, port).await;
+        late_join
+            .write_all(&encode_frame(FT_JOIN, 0, 0, 0, &join_payload(&winner, 1)))
+            .await
+            .unwrap();
+        let mut head = [0u8; 2];
+        late_join.read_exact(&mut head).await.unwrap();
+        let mut bufj = BytesMut::new();
+        let reject = read_frame(&mut late_join, &mut bufj).await;
+        assert_eq!(reject.kind, FT_REJECT);
+        assert_eq!(
+            be_u16(&reject.payload[16..18]).unwrap(),
+            REJECT_UNKNOWN_SESSION
+        );
+
+        // The two race-loser sessions are still alive and their own JOINs
+        // succeed (no cross-session damage from the winner reclaim).
+        let (mut ja, _ba2, _ta2) = join_lane(&context, uuid, port, loser_a, 1).await;
+        let (mut jb, _bb2, _tb2) = join_lane(&context, uuid, port, loser_b, 1).await;
+        ja.write_all(&encode_data(0, 0, 0, b"x")).await.unwrap();
+        jb.write_all(&encode_data(0, 0, 0, b"y")).await.unwrap();
+        drop(lane_a);
+        drop(lane_b);
+        target_task.abort();
+    }
+
+    #[tokio::test]
+    async fn join_before_hello_mark_ready_is_unknown_but_accepted_after_ready() {
+        // Contract §4.1 ordering: a session entry is reserved (`pending`)
+        // before the target connect; JOIN during that window is rejected with
+        // code=4, and once `mark_ready` is called (always before ACCEPT is
+        // sent) JOIN is accepted. A winner's ACCEPT therefore can never race
+        // ahead of `mark_ready`.
+        let manager = Arc::new(MultipathManager::new());
+        let uuid = Uuid::new_v4();
+        let key = target_key(&TargetAddress::Ip(IpAddr::V4(Ipv4Addr::LOCALHOST)), 80);
+        let (tx, _rx) = mpsc::channel::<SessionMsg>(4);
+        manager
+            .reserve_session(&[41u8; 16], uuid, key.clone(), tx)
+            .unwrap();
+        assert!(matches!(
+            manager.lookup_join(&[41u8; 16], uuid, &key),
+            JoinLookup::Unknown
+        ));
+        manager.mark_ready(&[41u8; 16]);
+        assert!(matches!(
+            manager.lookup_join(&[41u8; 16], uuid, &key),
+            JoinLookup::Ready(_)
+        ));
+    }
+
     /// Session actor with a single lane, for timer unit tests.
     fn actor_with_lane(
         limits: MultipathLimits,
