@@ -37,9 +37,9 @@
 
 - 本版本提供 **linux-amd64（musl static-pie）**。
 - 压缩包内容：`v2node-rust`、`gen_x25519`、`vless_probe`、`xhttp_gateway`、`config.example.json`。
-- 实际 sha256 见 Release 资产 `SHA256SUMS` 与下方：
-  - `v2node-rust-linux-amd64.tar.gz` SHA-256：见 Release `SHA256SUMS`
-  - `v2node-rust` SHA-256：见 Release `SHA256SUMS`
+- `v2node-rust-linux-amd64.tar.gz` SHA-256：`586a32740ae72800a6509e9db57c908862d3845c2152a13ba8c09a936595148e`
+- `v2node-rust` SHA-256：`834f0fde5df30b4d521ac18e9586db7ad81ede93c77cae0dac38135784478542`
+- 压缩包内其余：`gen_x25519` `11ec1ff3…`、`vless_probe` `2d47f56c…`、`xhttp_gateway` `8e36359d…`、`config.example.json` `9b80cf00…`（与 v0.2.9 相同）。
 - 二进制 `--version`：`v2node-rust 0.2.10`。
 
 ## 尚未覆盖
