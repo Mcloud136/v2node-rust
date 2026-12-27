@@ -28,7 +28,7 @@
 
 - 每轮 16 并发全部 `ok=16/16`、全部会话 `reason="complete"`（86/86）；无 ERROR/panic。
 - 本机 Windows：`cargo fmt --check`、`cargo clippy --all-targets --offline -- -D warnings` 通过（默认构建不含 mimalloc）；`cargo test --offline --bin v2node-rust multipath::` 35 passed。
-- 221 Linux 原生门禁因 VPN 不可达仍未补跑（Linux 制品由本机 cargo zigbuild + zig 0.17.1 交叉构建，ELF 校验 static-pie，与 v0.2.9 同法）。
+- 221 Linux 原生门禁（2026-12-28 补跑）：`cargo fmt -- --check`、`cargo clippy --all-targets -- -D warnings` 通过；`cargo test` **211 passed / 0 failed / 1 ignored**；221 musl release 构建成功（`983211f3…`，行为与 Release 制品 `834f0fde…` 一致）。Linux Release 制品由本机 cargo zigbuild + zig 0.17.1 交叉构建（static-pie）。
 
 ### 升级说明
 
@@ -38,7 +38,6 @@
 
 ### 尚未覆盖
 
-- 221 Linux 原生 `cargo fmt/clippy/test` 门禁（VPN 恢复后补跑）。
 - 四节点生产灰度上线与线上观察（见发布记录）。
 - 真实 Cloudflare 前端边界与多 CF 域名入口 lane 分散（同 v0.2.7–v0.2.9 未覆盖项）。
 
