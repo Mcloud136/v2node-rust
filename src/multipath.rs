@@ -12,6 +12,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
+    io::IoSlice,
     net::IpAddr,
     sync::{
         Arc,
@@ -416,6 +417,52 @@ pub(crate) fn decode_frame(buf: &mut BytesMut) -> Result<Option<Frame>, FrameErr
     }))
 }
 
+/// Frame header layout helper: fills the 20-byte fixed header in place.
+fn encode_frame_header(
+    header: &mut [u8; FRAME_HEADER_LEN],
+    kind: u8,
+    flags: u8,
+    offset: u64,
+    lane_id: u32,
+    payload_len: usize,
+) {
+    let len = u32::try_from(payload_len).unwrap_or(u32::MAX);
+    header[0] = kind;
+    header[1] = flags;
+    header[2] = MP_VERSION;
+    header[3] = 0;
+    header[4..8].copy_from_slice(&len.to_be_bytes());
+    header[8..16].copy_from_slice(&offset.to_be_bytes());
+    header[16..20].copy_from_slice(&lane_id.to_be_bytes());
+}
+
+/// One queued lane outbound item.
+///
+/// `Data` keeps its payload as a shared `Bytes` — the same allocation held by
+/// the session's `OutSegment` retransmission cache — so queueing a DATA frame
+/// (or a hedge copy) does not copy the payload into a fresh frame buffer. The
+/// 20-byte frame header is written from a stack array by `lane_writer`.
+/// `Control` carries pre-encoded small frames (ACK/PONG/RST).
+#[derive(Clone)]
+enum OutFrame {
+    Data {
+        offset: u64,
+        flags: u8,
+        payload: Bytes,
+    },
+    Control(Bytes),
+}
+
+impl OutFrame {
+    fn data(offset: u64, flags: u8, payload: Bytes) -> Self {
+        Self::Data {
+            offset,
+            flags,
+            payload,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_frame(
     kind: u8,
@@ -425,13 +472,9 @@ pub(crate) fn encode_frame(
     payload: &[u8],
 ) -> Bytes {
     let mut out = BytesMut::with_capacity(FRAME_HEADER_LEN + payload.len());
-    out.put_u8(kind);
-    out.put_u8(flags);
-    out.put_u8(MP_VERSION);
-    out.put_u8(0);
-    out.put_u32(payload.len() as u32);
-    out.put_u64(offset);
-    out.put_u32(lane_id);
+    let mut header = [0u8; FRAME_HEADER_LEN];
+    encode_frame_header(&mut header, kind, flags, offset, lane_id, payload.len());
+    out.put_slice(&header);
     out.put_slice(payload);
     out.freeze()
 }
@@ -464,6 +507,7 @@ pub(crate) fn encode_reject(conn_id: &[u8; 16], code: u16, detail: &str) -> Byte
     encode_frame(FT_REJECT, 0, 0, 0, &payload)
 }
 
+#[allow(dead_code)]
 pub(crate) fn encode_data(offset: u64, flags: u8, lane_id: u32, payload: &[u8]) -> Bytes {
     encode_frame(FT_DATA, flags, offset, lane_id, payload)
 }
@@ -631,7 +675,11 @@ where
 {
     let handshake_timeout =
         Duration::from_secs(context.runtime.vless_handshake_timeout_secs.max(1));
-    let mut buf = BytesMut::with_capacity(FRAME_HEADER_LEN + MAX_MP_PAYLOAD);
+    // Start at the negotiated DATA payload size instead of the 64 KiB wire
+    // maximum: the first frame is a tiny HELLO/JOIN and typical DATA frames
+    // are 16 KiB. `reserve_frame_space` grows the buffer only when a frame
+    // header announces a larger payload.
+    let mut buf = BytesMut::with_capacity(FRAME_HEADER_LEN + DEFAULT_DATA_PAYLOAD as usize);
     let Ok(outcome) = timeout(handshake_timeout, read_next_frame(&mut reader, &mut buf)).await
     else {
         return Err(anyhow::anyhow!("multipath first frame timeout"));
@@ -774,7 +822,7 @@ where
     };
 
     let lane_kill = params.token.child_token();
-    let (lane_out_tx, lane_out_rx) = mpsc::channel::<Bytes>(LANE_OUT_QUEUE);
+    let (lane_out_tx, lane_out_rx) = mpsc::channel::<OutFrame>(LANE_OUT_QUEUE);
     let client_window_cap = u64::from(hello.recv_window.clamp(1, MAX_RECV_WINDOW));
     let server_send_payload = hello.max_payload.min(DEFAULT_DATA_PAYLOAD) as usize;
     let init = SessionInit {
@@ -854,7 +902,7 @@ where
         JoinLookup::Ready(tx) => tx,
     };
     let lane_kill = params.token.child_token();
-    let (lane_out_tx, lane_out_rx) = mpsc::channel::<Bytes>(LANE_OUT_QUEUE);
+    let (lane_out_tx, lane_out_rx) = mpsc::channel::<OutFrame>(LANE_OUT_QUEUE);
     let (reply_tx, reply_rx) = oneshot::channel::<JoinReply>();
     let join_msg = SessionMsg::Join {
         lane_id: join.lane_id,
@@ -919,6 +967,22 @@ where
     }
 }
 
+/// Ensure `buf` has room for the whole next frame so one `read_buf` call can
+/// receive it: use the announced payload length when a frame header is already
+/// buffered, otherwise the negotiated default DATA payload.
+fn reserve_frame_space(buf: &mut BytesMut) {
+    let total = if buf.len() >= FRAME_HEADER_LEN {
+        let length = u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]) as usize;
+        FRAME_HEADER_LEN.saturating_add(length.min(MAX_MP_PAYLOAD))
+    } else {
+        FRAME_HEADER_LEN + DEFAULT_DATA_PAYLOAD as usize
+    };
+    let want = total.saturating_sub(buf.len());
+    if want > buf.capacity().saturating_sub(buf.len()) {
+        buf.reserve(want);
+    }
+}
+
 async fn lane_reader<R: AsyncRead + Unpin>(
     mut reader: R,
     lane: u32,
@@ -941,6 +1005,7 @@ async fn lane_reader<R: AsyncRead + Unpin>(
                 }
             }
         }
+        reserve_frame_space(&mut buf);
         tokio::select! {
             biased;
             () = kill.cancelled() => break,
@@ -960,7 +1025,7 @@ async fn lane_reader<R: AsyncRead + Unpin>(
 
 async fn lane_writer<W: AsyncWrite + Unpin>(
     mut writer: W,
-    mut out_rx: mpsc::Receiver<Bytes>,
+    mut out_rx: mpsc::Receiver<OutFrame>,
     kill: CancellationToken,
 ) {
     loop {
@@ -973,7 +1038,7 @@ async fn lane_writer<W: AsyncWrite + Unpin>(
                 while budget > 0 {
                     let Ok(frame) = out_rx.try_recv() else { break; };
                     budget -= 1;
-                    if writer.write_all(&frame).await.is_err() {
+                    if write_out_frame(&mut writer, frame).await.is_err() {
                         break;
                     }
                 }
@@ -981,7 +1046,7 @@ async fn lane_writer<W: AsyncWrite + Unpin>(
             }
             frame = out_rx.recv() => match frame {
                 Some(frame) => {
-                    if writer.write_all(&frame).await.is_err() {
+                    if write_out_frame(&mut writer, frame).await.is_err() {
                         break;
                     }
                 }
@@ -991,6 +1056,68 @@ async fn lane_writer<W: AsyncWrite + Unpin>(
     }
     let _ = writer.flush().await;
     let _ = writer.shutdown().await;
+}
+
+/// Write one queued lane frame. DATA frames are encoded without copying their
+/// payload: the fixed 20-byte header lives on the stack and the payload is
+/// written from the shared `Bytes` directly via vectored I/O (falling back to
+/// sequential writes when the writer has no vectored support, e.g. an
+/// encrypted stream).
+async fn write_out_frame<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    frame: OutFrame,
+) -> std::io::Result<()> {
+    match frame {
+        OutFrame::Control(bytes) => writer.write_all(&bytes).await,
+        OutFrame::Data {
+            offset,
+            flags,
+            payload,
+        } => {
+            let mut header = [0u8; FRAME_HEADER_LEN];
+            encode_frame_header(&mut header, FT_DATA, flags, offset, 0, payload.len());
+            if payload.is_empty() {
+                return writer.write_all(&header).await;
+            }
+            if writer.is_write_vectored() {
+                write_all_vectored(writer, &header, &payload).await
+            } else {
+                writer.write_all(&header).await?;
+                writer.write_all(&payload).await
+            }
+        }
+    }
+}
+
+/// Write `header` followed by `payload`, retrying partial vectored writes.
+async fn write_all_vectored<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    header: &[u8; FRAME_HEADER_LEN],
+    payload: &[u8],
+) -> std::io::Result<()> {
+    let mut header_written = 0usize;
+    let mut payload_written = 0usize;
+    while header_written < header.len() || payload_written < payload.len() {
+        let bufs: [IoSlice<'_>; 2] = [
+            IoSlice::new(&header[header_written..]),
+            IoSlice::new(&payload[payload_written..]),
+        ];
+        let n = writer.write_vectored(&bufs).await?;
+        if n == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "multipath lane write zero",
+            ));
+        }
+        let header_remaining = header.len() - header_written;
+        if n <= header_remaining {
+            header_written += n;
+        } else {
+            header_written = header.len();
+            payload_written += n - header_remaining;
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1010,7 +1137,7 @@ enum SessionMsg {
     },
     Join {
         lane_id: u32,
-        out_tx: mpsc::Sender<Bytes>,
+        out_tx: mpsc::Sender<OutFrame>,
         kill: CancellationToken,
         reply: oneshot::Sender<JoinReply>,
     },
@@ -1034,12 +1161,12 @@ struct SessionInit {
     cancel: CancellationToken,
     client_window_cap: u64,
     server_send_payload: usize,
-    lane0_tx: mpsc::Sender<Bytes>,
+    lane0_tx: mpsc::Sender<OutFrame>,
     lane0_kill: CancellationToken,
 }
 
 struct LaneState {
-    tx: mpsc::Sender<Bytes>,
+    tx: mpsc::Sender<OutFrame>,
     kill: CancellationToken,
     in_flight: usize,
 }
@@ -1428,7 +1555,7 @@ impl SessionActor {
         let Some(lane_b) = self.hedge_lane_pick(candidate.lane) else {
             return false;
         };
-        let frame = encode_data(offset, 0, 0, &data);
+        let frame = OutFrame::data(offset, 0, data);
         let sent = self
             .lanes
             .get(&lane_b)
@@ -1535,24 +1662,35 @@ impl SessionActor {
     }
 
     /// Send a DATA frame on the least loaded lane with queue capacity.
-    fn try_send_data(&mut self, offset: u64, flags: u8, payload: &[u8]) -> Option<u32> {
+    ///
+    /// `payload` is shared with the session's `OutSegment` retransmission
+    /// cache (`Bytes` refcount clone) so queueing does not copy it.
+    fn try_send_data(&mut self, offset: u64, flags: u8, payload: Bytes) -> Option<u32> {
         if self.lanes.is_empty() {
             return None;
         }
         let len = payload.len();
         let lane_count = self.lanes.len() as u64;
         let per_lane_limit = (self.client_window_cap / lane_count).max(len as u64).max(1);
-        let mut ids: Vec<u32> = self.lanes.keys().copied().collect();
-        ids.sort_by_key(|id| (self.lanes.get(id).map_or(0, |lane| lane.in_flight), *id));
-        let mut frame: Option<Bytes> = None;
+        let mut ids = [0u32; MAX_LANES];
+        let mut count = 0usize;
+        for &id in self.lanes.keys() {
+            if count < ids.len() {
+                ids[count] = id;
+                count += 1;
+            }
+        }
+        let ids = &mut ids[..count];
+        ids.sort_by_key(|&id| (self.lanes.get(&id).map_or(0, |lane| lane.in_flight), id));
+        let mut frame: Option<OutFrame> = None;
         let mut send_on = |this: &mut Self, id: u32| -> bool {
             let Some(lane) = this.lanes.get(&id) else {
                 return false;
             };
-            let bytes = frame
-                .get_or_insert_with(|| encode_data(offset, flags, 0, payload))
+            let queued = frame
+                .get_or_insert_with(|| OutFrame::data(offset, flags, payload.clone()))
                 .clone();
-            if lane.tx.try_send(bytes).is_ok() {
+            if lane.tx.try_send(queued).is_ok() {
                 if let Some(lane) = this.lanes.get_mut(&id) {
                     lane.in_flight += len;
                 }
@@ -1561,7 +1699,7 @@ impl SessionActor {
                 false
             }
         };
-        for &id in &ids {
+        for &id in ids.iter() {
             if (self.lanes.get(&id).map_or(0, |lane| lane.in_flight) as u64) + len as u64
                 <= per_lane_limit
                 && send_on(self, id)
@@ -1569,16 +1707,24 @@ impl SessionActor {
                 return Some(id);
             }
         }
-        ids.into_iter().find(|&id| send_on(self, id))
+        ids.iter().copied().find(|&id| send_on(self, id))
     }
 
     fn send_ack_now(&mut self) {
         let ack = encode_ack(self.deliver_offset, self.ack_window());
-        let mut ids: Vec<u32> = self.lanes.keys().copied().collect();
-        ids.sort_by_key(|id| (self.lanes.get(id).map_or(0, |lane| lane.in_flight), *id));
-        for id in ids {
+        let mut ids = [0u32; MAX_LANES];
+        let mut count = 0usize;
+        for &id in self.lanes.keys() {
+            if count < ids.len() {
+                ids[count] = id;
+                count += 1;
+            }
+        }
+        let ids = &mut ids[..count];
+        ids.sort_by_key(|&id| (self.lanes.get(&id).map_or(0, |lane| lane.in_flight), id));
+        for &id in ids.iter() {
             if let Some(lane) = self.lanes.get(&id)
-                && lane.tx.try_send(ack.clone()).is_ok()
+                && lane.tx.try_send(OutFrame::Control(ack.clone())).is_ok()
             {
                 self.need_ack = false;
                 return;
@@ -1601,7 +1747,7 @@ impl SessionActor {
             }
             let offset = self.segments[idx].offset;
             let data = self.segments[idx].data.clone();
-            match self.try_send_data(offset, 0, &data) {
+            match self.try_send_data(offset, 0, data) {
                 Some(lane) => {
                     self.segments[idx].lane = Some(lane);
                     self.segments[idx].sent_at = Some(now);
@@ -1621,7 +1767,10 @@ impl SessionActor {
             && self.segments.iter().all(|seg| seg.lane.is_some())
         {
             let offset = self.send_next;
-            if self.try_send_data(offset, DATA_FLAG_FIN, &[]).is_some() {
+            if self
+                .try_send_data(offset, DATA_FLAG_FIN, Bytes::new())
+                .is_some()
+            {
                 self.server_fin_offset = Some(offset);
                 self.server_fin_sent_at = Some(now);
                 self.mark_half_closed(now);
@@ -1631,7 +1780,9 @@ impl SessionActor {
         if let Some(offset) = self.server_fin_offset
             && !self.server_fin_acked
             && self.server_fin_sent_at.is_none()
-            && self.try_send_data(offset, DATA_FLAG_FIN, &[]).is_some()
+            && self
+                .try_send_data(offset, DATA_FLAG_FIN, Bytes::new())
+                .is_some()
         {
             self.server_fin_sent_at = Some(now);
         }
@@ -1678,7 +1829,7 @@ impl SessionActor {
                 let offset = self.segments[idx].offset;
                 let data = self.segments[idx].data.clone();
                 let old_lane = self.segments[idx].lane;
-                if let Some(new_lane) = self.try_send_data(offset, 0, &data) {
+                if let Some(new_lane) = self.try_send_data(offset, 0, data.clone()) {
                     // `try_send_data` already added `len` to `new_lane`; release
                     // the old primary copy from `old_lane` unconditionally so a
                     // same-lane retransmission is not double-counted.
@@ -1714,7 +1865,9 @@ impl SessionActor {
                 && self
                     .server_fin_sent_at
                     .is_some_and(|sent| now.duration_since(sent) >= self.rto)
-                && self.try_send_data(offset, DATA_FLAG_FIN, &[]).is_some()
+                && self
+                    .try_send_data(offset, DATA_FLAG_FIN, Bytes::new())
+                    .is_some()
             {
                 self.server_fin_sent_at = Some(now);
                 self.manager
@@ -1846,7 +1999,7 @@ impl SessionActor {
     fn handle_join(
         &mut self,
         lane_id: u32,
-        out_tx: mpsc::Sender<Bytes>,
+        out_tx: mpsc::Sender<OutFrame>,
         kill: CancellationToken,
         reply: oneshot::Sender<JoinReply>,
     ) -> bool {
@@ -1901,10 +2054,10 @@ impl SessionActor {
                 let sent = self
                     .lanes
                     .get(&lane)
-                    .is_some_and(|l| l.tx.try_send(pong.clone()).is_ok());
+                    .is_some_and(|l| l.tx.try_send(OutFrame::Control(pong.clone())).is_ok());
                 if !sent {
                     for target in self.lanes.values() {
-                        if target.tx.try_send(pong.clone()).is_ok() {
+                        if target.tx.try_send(OutFrame::Control(pong.clone())).is_ok() {
                             break;
                         }
                     }
@@ -2164,11 +2317,16 @@ impl SessionActor {
         }
     }
 
-    async fn on_target_data(&mut self, data: &[u8]) {
-        if data.is_empty() {
+    /// Append freshly read target bytes to the retransmission cache.
+    ///
+    /// Takes ownership of the `Bytes` chunk so the target-read path can hand
+    /// over a buffer read directly into a `BytesMut` without an intermediate
+    /// copy.
+    async fn on_target_bytes(&mut self, data: Bytes) {
+        let len = data.len();
+        if len == 0 {
             return;
         }
-        let len = data.len();
         if let Some(bucket) = self.bucket.as_ref() {
             bucket.acquire(len).await;
         }
@@ -2176,7 +2334,7 @@ impl SessionActor {
         self.total_down += len as u64;
         self.segments.push_back(OutSegment {
             offset: self.send_next,
-            data: Bytes::copy_from_slice(data),
+            data,
             lane: None,
             sent_at: None,
             hedge_lane: None,
@@ -2193,6 +2351,16 @@ impl SessionActor {
         // Mirrors the client's `AppEvent::Data` handling; taken after the rate
         // bucket await so a throttled write does not stamp a stale instant.
         self.last_progress = Instant::now();
+    }
+
+    /// Copying convenience wrapper used by tests and callers that only have a
+    /// byte slice.
+    #[cfg(test)]
+    async fn on_target_data(&mut self, data: &[u8]) {
+        if data.is_empty() {
+            return;
+        }
+        self.on_target_bytes(Bytes::copy_from_slice(data)).await;
     }
 
     /// Target TCP reached EOF. The resulting server FIN makes `stalled()`
@@ -2233,7 +2401,7 @@ impl SessionActor {
         if let Some(code) = self.close_reason.and_then(CloseReason::rst_code) {
             let frame = encode_rst(code);
             for lane in self.lanes.values() {
-                let _ = lane.tx.try_send(frame.clone());
+                let _ = lane.tx.try_send(OutFrame::Control(frame.clone()));
             }
         }
         let remaining_lanes = self.lanes.len() as u64;
@@ -2272,10 +2440,26 @@ impl SessionActor {
     }
 }
 
+/// Read up to `limit` bytes from the target into `buf` (which is cleared
+/// first). The filled slice is handed to `on_target_bytes` as a frozen
+/// `Bytes` without an intermediate copy.
+async fn read_target<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    buf: &mut BytesMut,
+    limit: usize,
+) -> std::io::Result<usize> {
+    buf.clear();
+    if buf.capacity() < limit {
+        buf.reserve(limit);
+    }
+    let mut limited = (&mut *buf).limit(limit);
+    reader.read_buf(&mut limited).await
+}
+
 async fn run_session(actor: SessionActor, mut rx: mpsc::Receiver<SessionMsg>, target: TcpStream) {
     let (mut target_reader, mut target_writer) = target.into_split();
     let mut actor = actor;
-    let mut read_buf = [0u8; READ_CHUNK];
+    let mut read_buf = BytesMut::with_capacity(READ_CHUNK);
     loop {
         if actor.session_complete() {
             actor.close_reason = Some(CloseReason::Clean);
@@ -2313,9 +2497,13 @@ async fn run_session(actor: SessionActor, mut rx: mpsc::Receiver<SessionMsg>, ta
                 }
                 None => break,
             },
-            res = target_reader.read(&mut read_buf[..read_max]), if read_max > 0 => match res {
+            res = read_target(&mut target_reader, &mut read_buf, read_max), if read_max > 0 => match res {
                 Ok(0) => actor.on_target_eof(Instant::now()),
-                Ok(n) => actor.on_target_data(&read_buf[..n]).await,
+                Ok(n) => {
+                    debug_assert_eq!(n, read_buf.len());
+                    let chunk = read_buf.split().freeze();
+                    actor.on_target_bytes(chunk).await;
+                }
                 Err(_) => {
                     actor.close_reason = Some(CloseReason::InternalError);
                     break;
@@ -3674,7 +3862,7 @@ mod integration_tests {
     ) -> (
         SessionActor,
         mpsc::Receiver<SessionMsg>,
-        mpsc::Receiver<Bytes>,
+        mpsc::Receiver<OutFrame>,
     ) {
         let manager = Arc::new(MultipathManager::with_limits(limits));
         let (self_tx, self_rx) = mpsc::channel(16);
@@ -4007,7 +4195,7 @@ mod integration_tests {
     fn actor_with_lanes(
         limits: MultipathLimits,
         lanes: usize,
-    ) -> (SessionActor, Vec<mpsc::Receiver<Bytes>>) {
+    ) -> (SessionActor, Vec<mpsc::Receiver<OutFrame>>) {
         assert!(lanes >= 1, "at least the primary lane is required");
         let manager = Arc::new(MultipathManager::with_limits(limits));
         let (self_tx, _self_rx) = mpsc::channel(16);
@@ -4064,14 +4252,22 @@ mod integration_tests {
     }
 
     /// Pop the first queued frame on `rx`, if any.
-    fn try_recv_frame(rx: &mut mpsc::Receiver<Bytes>) -> Option<Frame> {
-        let bytes = rx.try_recv().ok()?;
+    fn try_recv_frame(rx: &mut mpsc::Receiver<OutFrame>) -> Option<Frame> {
+        let item = rx.try_recv().ok()?;
+        let bytes: Bytes = match item {
+            OutFrame::Control(bytes) => bytes,
+            OutFrame::Data {
+                offset,
+                flags,
+                payload,
+            } => encode_frame(FT_DATA, flags, offset, 0, &payload),
+        };
         let mut buf = BytesMut::from(&bytes[..]);
         decode_frame(&mut buf).ok().flatten()
     }
 
     /// Borrow the receiver of lane `id` for frame inspection.
-    fn rx_for(rx: &mut [mpsc::Receiver<Bytes>], id: u32) -> &mut mpsc::Receiver<Bytes> {
+    fn rx_for(rx: &mut [mpsc::Receiver<OutFrame>], id: u32) -> &mut mpsc::Receiver<OutFrame> {
         &mut rx[id as usize]
     }
 
@@ -4878,5 +5074,176 @@ mod integration_tests {
         assert_eq!(line.get("hedge_wins").map(String::as_str), Some("2"));
         assert_eq!(line.get("hedge_losses").map(String::as_str), Some("1"));
         assert_eq!(line.get("reason").map(String::as_str), Some("complete"));
+    }
+
+    // -----------------------------------------------------------------------
+    // Zero-copy frame queue / lane reader sizing (memory efficiency)
+    // -----------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn queued_data_frame_shares_payload_allocation_with_segment() {
+        // Queueing a DATA frame must reference the same payload buffer as the
+        // OutSegment retransmission cache (no extra copy per frame).
+        let (mut actor, mut rx) = actor_with_lanes(MultipathLimits::default(), 2);
+        let t0 = Instant::now();
+        let payload: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
+        send_segment(&mut actor, t0, &payload).await;
+        let seg_ptr = actor.segments.front().unwrap().data.as_ptr();
+        let lane = actor.segments.front().unwrap().lane.unwrap();
+        let queued = rx_for(&mut rx, lane).try_recv().expect("DATA queued");
+        match queued {
+            OutFrame::Data {
+                payload: queued_payload,
+                ..
+            } => {
+                assert_eq!(
+                    queued_payload.as_ptr(),
+                    seg_ptr,
+                    "queued DATA payload must share the segment allocation"
+                );
+                assert_eq!(&queued_payload[..], &payload[..]);
+            }
+            OutFrame::Control(_) => panic!("expected DATA frame"),
+        }
+        // The receiver-side decoder sees the exact same wire bytes as the
+        // reference encoder (header + payload, big-endian).
+        let encoded = encode_data(0, 0, 0, &payload);
+        let mut expected = BytesMut::from(&encoded[..]);
+        let expected_frame = decode_frame(&mut expected).unwrap().unwrap();
+        // Rebuild the queued frame through the test helper path to compare.
+        let (mut actor2, mut rx2) = actor_with_lanes(MultipathLimits::default(), 2);
+        send_segment(&mut actor2, t0, &payload).await;
+        let lane2 = actor2.segments.front().unwrap().lane.unwrap();
+        let frame2 = try_recv_frame(rx_for(&mut rx2, lane2)).expect("DATA frame");
+        assert_eq!(frame2.kind, expected_frame.kind);
+        assert_eq!(frame2.flags, expected_frame.flags);
+        assert_eq!(frame2.ver, expected_frame.ver);
+        assert_eq!(frame2.offset, expected_frame.offset);
+        assert_eq!(frame2.lane_id, expected_frame.lane_id);
+        assert_eq!(frame2.payload, expected_frame.payload);
+    }
+
+    #[tokio::test]
+    async fn write_out_frame_vectored_and_non_vectored_emit_identical_bytes() {
+        use tokio::io::duplex;
+        let payload: Vec<u8> = (0..3000u32).map(|i| (i * 7 % 256) as u8).collect();
+        let data = Bytes::from(payload.clone());
+
+        // DuplexStream reports `is_write_vectored() == true` and may perform
+        // partial vectored writes, exercising the retry loop.
+        let (mut writer, mut reader) = duplex(64);
+        let write_data = data.clone();
+        let write_task = tokio::spawn(async move {
+            write_out_frame(&mut writer, OutFrame::data(12345, 0, write_data))
+                .await
+                .unwrap();
+            writer.shutdown().await.unwrap();
+        });
+        let mut got = Vec::new();
+        reader.read_to_end(&mut got).await.unwrap();
+        write_task.await.unwrap();
+
+        // Sequential path (non-vectored writer): a sink that only implements
+        // poll_write via a small shim.
+        struct Plain(Vec<u8>);
+        impl AsyncWrite for Plain {
+            fn poll_write(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+                buf: &[u8],
+            ) -> std::task::Poll<std::io::Result<usize>> {
+                self.get_mut().0.extend_from_slice(buf);
+                std::task::Poll::Ready(Ok(buf.len()))
+            }
+            fn poll_flush(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                std::task::Poll::Ready(Ok(()))
+            }
+            fn poll_shutdown(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                std::task::Poll::Ready(Ok(()))
+            }
+        }
+        assert!(!Plain(Vec::new()).is_write_vectored());
+        let mut plain = Plain(Vec::new());
+        write_out_frame(&mut plain, OutFrame::data(12345, 0, data))
+            .await
+            .unwrap();
+
+        let expected = encode_data(12345, 0, 0, &payload);
+        assert_eq!(&got[..], &expected[..]);
+        assert_eq!(&plain.0[..], &expected[..]);
+    }
+
+    #[tokio::test]
+    async fn control_frame_writes_preencoded_bytes() {
+        let (mut tx, mut rx) = tokio::io::duplex(1024);
+        let ack = encode_ack(4096, 123456);
+        let expected = ack.clone();
+        let task = tokio::spawn(async move {
+            write_out_frame(&mut tx, OutFrame::Control(ack))
+                .await
+                .unwrap();
+            tx.shutdown().await.unwrap();
+        });
+        let mut got = Vec::new();
+        rx.read_to_end(&mut got).await.unwrap();
+        task.await.unwrap();
+        assert_eq!(&got[..], &expected[..]);
+    }
+
+    #[test]
+    fn reserve_frame_space_grows_only_for_announced_large_frame() {
+        let mut buf = BytesMut::with_capacity(FRAME_HEADER_LEN + DEFAULT_DATA_PAYLOAD as usize);
+        let initial = buf.capacity();
+        // Empty buffer: no growth, default DATA-sized reservation suffices.
+        let before = buf.capacity();
+        reserve_frame_space(&mut buf);
+        assert_eq!(buf.capacity(), before);
+        assert_eq!(initial, before);
+        // Header announcing a 16 KiB frame fits in the initial capacity.
+        let frame = encode_data(0, 0, 0, &vec![0u8; DEFAULT_DATA_PAYLOAD as usize]);
+        buf.extend_from_slice(&frame[..FRAME_HEADER_LEN]);
+        reserve_frame_space(&mut buf);
+        assert_eq!(buf.capacity(), before);
+        assert!(buf.capacity() >= FRAME_HEADER_LEN + DEFAULT_DATA_PAYLOAD as usize);
+        // Header announcing the 64 KiB wire maximum grows the buffer to fit it.
+        let mut big = BytesMut::with_capacity(FRAME_HEADER_LEN + DEFAULT_DATA_PAYLOAD as usize);
+        let mut header = [0u8; FRAME_HEADER_LEN];
+        encode_frame_header(&mut header, FT_DATA, 0, 0, 0, MAX_MP_PAYLOAD);
+        big.extend_from_slice(&header);
+        reserve_frame_space(&mut big);
+        assert!(big.capacity() >= FRAME_HEADER_LEN + MAX_MP_PAYLOAD);
+    }
+
+    #[tokio::test]
+    async fn read_target_limits_bytes_and_freezes_shared_buffer() {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let mut reader = server;
+        let mut writer = client;
+        let payload: Vec<u8> = (0..20_000u32).map(|i| (i % 256) as u8).collect();
+        let write_task = tokio::spawn({
+            let payload = payload.clone();
+            async move {
+                writer.write_all(&payload).await.unwrap();
+                writer.shutdown().await.unwrap();
+            }
+        });
+        let mut buf = BytesMut::with_capacity(16384);
+        let first = read_target(&mut reader, &mut buf, 16384).await.unwrap();
+        assert!(first <= 16384 && first > 0);
+        let chunk = buf.split().freeze();
+        assert_eq!(chunk.len(), first);
+        assert_eq!(&chunk[..], &payload[..first]);
+        // Buffer can be reused after split() without copying the frozen chunk.
+        assert_eq!(buf.len(), 0);
+        let second = read_target(&mut reader, &mut buf, 16384).await.unwrap();
+        assert_eq!(second, payload.len() - first);
+        assert_eq!(&buf[..], &payload[first..]);
+        write_task.await.unwrap();
     }
 }
