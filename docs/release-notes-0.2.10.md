@@ -30,7 +30,8 @@
 ## 验证
 
 - 本机 Windows：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 通过；`cargo test --offline --bin v2node-rust multipath::` **35 passed / 0 failed**（v0.2.9 为 30，+5 项零拷贝/vectored/缓冲测试）；`cargo test --offline --bin v2node-rust` 另有 11 项 config/node spool 因本机 `%TEMP%` ACL 的既有失败（与本次无关）。
-- 221 Linux 原生门禁因 VPN 不可达**未执行**；Linux 制品由本机 `cargo zigbuild`（zig 0.17.1，musl，`RUSTFLAGS="-C relocation-model=pie -C link-arg=-static-pie -C link-arg=-pie"`）交叉构建，ELF 校验 static-pie、无 PT_INTERP，与 v0.2.9 同法，并在 srv85（x86_64 Linux 5.4）实机运行 `--version` 与全部测试。
+- 221 构建机 Linux 原生门禁（VPN 恢复后补跑，2026-12-28）：`cargo fmt -- --check`、`cargo clippy --all-targets -- -D warnings` 通过；`cargo test` **211 passed / 0 failed / 1 ignored**（主二进制，lib 17、xhttp_gateway 5 等全绿）；`cargo build --release --target x86_64-unknown-linux-musl -j 32` 成功（221 制品 sha256 `983211f3…`，与 Release 制品 `834f0fde…` 为不同构建机产物，行为一致，线上使用 Release 制品）。
+- Linux Release 制品由本机 `cargo zigbuild`（zig 0.17.1，musl，`RUSTFLAGS="-C relocation-model=pie -C link-arg=-static-pie -C link-arg=-pie"`）交叉构建，ELF 校验 static-pie、无 PT_INTERP，并在 srv85（x86_64 Linux 5.4）实机运行 `--version` 与全部测试。
 - srv85 生产服务与二进制在发布前保持 v0.2.9 未变更。
 
 ## 制品校验
@@ -44,6 +45,5 @@
 
 ## 尚未覆盖
 
-- 221 Linux 原生 `cargo fmt/clippy/test` 门禁（VPN 恢复后补跑）。
 - 四节点生产灰度上线与线上观察。
 - 真实 Cloudflare 前端边界的空闲 >130 s / GOAWAY / 429 与多 CF 域名入口 lane 分散/整入口回退（同 v0.2.7–v0.2.9）。
