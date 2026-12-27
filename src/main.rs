@@ -21,6 +21,24 @@ mod xray_sync;
 // 路径，避免一次性改动 vless.rs / node.rs / 单测中的既有引用；角色解耦完成后移除。
 pub use v2node_proto::encryption;
 
+// Linux builds use mimalloc: freed multipath pages return to the OS instead
+// of holding the post-burst high-water mark like the musl allocator. Purging
+// is immediate (see `tune_allocator`) so idle RSS converges without env vars.
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// Use immediate purge for mimalloc on Linux. Measured on srv85: after a
+/// 16x4x16 MiB soak peak 49.8 MB / idle 15.1 MB versus 51.2 / 51.9 MB with
+/// the previous scheduler default (purge_delay 10 ms, arena x10).
+#[cfg(target_os = "linux")]
+fn tune_allocator() {
+    mimalloc::option_set(mimalloc::sys::mi_option_purge_delay, 0);
+}
+
+#[cfg(not(target_os = "linux"))]
+fn tune_allocator() {}
+
 use clap::Parser;
 use std::{path::PathBuf, sync::Arc};
 use tokio_util::sync::CancellationToken;
@@ -40,6 +58,7 @@ struct Cli {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    tune_allocator();
     let cli = Cli::parse();
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let config = Arc::new(config::load(&cli.config)?);

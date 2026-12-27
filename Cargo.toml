@@ -79,6 +79,11 @@ x25519-dalek = { version = "3.0.0", features = ["static_secrets", "getrandom"] }
 x509-parser = "0.18.1"
 v2node-proto = { path = "crates/v2node-proto" }
 
+# Linux builds use mimalloc so freed multipath pages return to the OS instead
+# of holding the post-burst high-water mark (srv85 soak: idle RSS 51.9 -> 15.1 MB).
+[target.'cfg(target_os = "linux")'.dependencies]
+mimalloc = "3.7.3"
+
 [build-dependencies]
 prost-build = "0.14.6"
 protoc-bin-vendored = "3"
