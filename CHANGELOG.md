@@ -2,6 +2,46 @@
 
 > 版本策略：功能/优化发布使用正式语义版本号；`-rc` 仅用于漏洞/缺陷修复的候选版本。
 
+## v0.2.10 - 2026-12-28
+
+多路径内存效率优化版本：服务端 command 3 数据路径改为零拷贝出站帧/零拷贝目标读/按需 lane 读缓冲，并在 Linux 构建启用 mimalloc（立即归还）；不改变线格式、流控、调度、配置字段与 command 1/2/UDP 行为，现有 v0.2.9 配置与客户端可直接升级。
+
+### 变更
+
+- `6e5b645 perf(multipath): zero-copy outbound frames and target reads`（`src/multipath.rs`）：
+  - lane 出站通道改为 `OutFrame`（`Data { offset, flags, payload: Bytes }` / `Control(Bytes)`）；DATA 直接引用会话 `OutSegment` 重传缓存里的同一 `Bytes` 分配，Hedge 副本同样共享；`lane_writer` 用栈上 20 字节帧头 + vectored I/O 写帧（不支持 vectored 的写端如加密流回退为顺序写）。
+  - 目标 TCP 读改为读入可复用 `BytesMut` 后 `split().freeze()` 直接成为 `OutSegment.data`（`on_target_bytes`），去掉每帧 16 KiB 栈缓冲拷贝。
+  - `serve_lane` 初始读缓冲从 `20+64 KiB` 降为 `20+16 KiB`（协商 DATA 载荷），收到更大帧头才按声明长度增长（`reserve_frame_space`）。
+  - `try_send_data` / `send_ack_now` 用固定栈数组选 lane，去掉每帧 `Vec` 堆分配。
+  - 新增 5 个单测：排队 DATA 与 segment 共享同一 payload 指针、vectored/非 vectored 写字节一致、控制帧原样写出、lane 缓冲按声明长度增长、零拷贝目标读。
+- `bd9ac0b perf(allocator): use mimalloc on Linux with immediate purge`（`Cargo.toml`、`src/main.rs`）：
+  - 仅 Linux 构建引入 `mimalloc 3.7.3` 作为全局分配器，并在 `main()` 设置 `mi_option_purge_delay=0`，空闲时把已释放页归还操作系统（Windows 构建不变，无 mimalloc 依赖）。
+  - 修复了 v0.2.9 期间发现的空闲 RSS 高水位滞留（16×4×16 MiB 并发 soak 后 musl 分配器停留在 ~63 MB）。
+
+### 实测（2026-12-27/28，srv85 隔离栈 1 vCPU，不触碰生产）
+
+| 版本 | 16×4×16 MiB 并发 soak 峰值 RSS | soak 后空闲 RSS | 顺序 10×16 MiB 下载 / 上传中位 | 16 MiB echo SHA-256 |
+|---|---:|---:|---:|---|
+| v0.2.9 基线（musl） | 64.9 MB | 63.5 MB | 7.65 / 8.65 MiB/s | 一致 |
+| + P1 零拷贝（musl） | 51.2 MB | 51.9 MB | 7.66 / 8.90 MiB/s | 一致 |
+| + P2 mimalloc 立即归还（v0.2.10 形态） | 49.8–59.8 MB | **15.1–15.9 MB** | **8.08 / 9.38 MiB/s** | 一致 |
+
+- 每轮 16 并发全部 `ok=16/16`、全部会话 `reason="complete"`（86/86）；无 ERROR/panic。
+- 本机 Windows：`cargo fmt --check`、`cargo clippy --all-targets --offline -- -D warnings` 通过（默认构建不含 mimalloc）；`cargo test --offline --bin v2node-rust multipath::` 35 passed。
+- 221 Linux 原生门禁因 VPN 不可达仍未补跑（Linux 制品由本机 cargo zigbuild + zig 0.17.1 交叉构建，ELF 校验 static-pie，与 v0.2.9 同法）。
+
+### 升级说明
+
+- 无配置变更、无协议字节变更；现有 v0.2.9 配置与客户端可直接升级。
+- Linux 二进制体积因 mimalloc 增加约 0.4 MB；Windows 构建不链接 mimalloc。
+- 实测数据来自 srv85 隔离栈（单核）；多核节点只会在多路径吞吐上受益更多。
+
+### 尚未覆盖
+
+- 221 Linux 原生 `cargo fmt/clippy/test` 门禁（VPN 恢复后补跑）。
+- 四节点生产灰度上线与线上观察（见发布记录）。
+- 真实 Cloudflare 前端边界与多 CF 域名入口 lane 分散（同 v0.2.7–v0.2.9 未覆盖项）。
+
 ## v0.2.9 - 2026-12-26
 
 发送端 Hedge（头部阻塞段自适应竞速）版本：按 `MClash/docs/multipath-server-contract.md` §4.7（2026-12-26 修订 2）与 `docs/multipath-hedge-design-2026-12-26.md` §2–§3 在服务端 `SessionActor` 实现下载方向（目标 → 客户端）的队头段自适应竞速。帧格式与线上字节不变（仍 ver=1，Hedge 副本就是同 offset、同 payload、`flags=0` 的普通 DATA 帧），不改变 command 1/2 与 UDP 行为，无新增配置项，v0.2.8 配置、客户端与旧客户端可直接升级。

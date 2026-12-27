@@ -3229,7 +3229,7 @@ dependencies = [
 
 [[package]]
 name = "v2node-rust"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "aes",
  "aes-gcm",

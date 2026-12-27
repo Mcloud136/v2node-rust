@@ -1,6 +1,6 @@
 # v2node-rust
 
-> 当前发布：**v0.2.9**（2026-12-26） · [GitHub Release](https://github.com/Mcloud136/v2node-rust/releases/tag/v0.2.9)
+> 当前发布：**v0.2.10**（2026-12-28） · [GitHub Release](https://github.com/Mcloud136/v2node-rust/releases/tag/v0.2.10)
 
 基于 Rust 的 V2Board v2node 节点端，独立于 Go 版 `v2node` 仓库。节点在 Rust 内直接实现所需的 VLESS 服务端协议子集，不依赖、不调用 Go xray-core。
 
@@ -54,7 +54,8 @@ v0.2.7 在 VLESS 层新增 `command = 3`（`VLESS_CMD_MULTIPATH`），配合 MCl
 - v1 仅 TCP 目标；一个会话一条目标 TCP 连接。
 - **旧客户端连新服务端**：不会发 command 3，command 1/2 行为不变；**新客户端连旧服务端**：未知 command 3 直接关闭连接（不回字节），客户端自动回退 command 1 并做负缓存。
 - 单核/低算力节点上 L 条 lane 共享同一 CPU，实测多路径吞吐可能低于 command 1 单连接（约 −30%），多核节点才有聚合收益；部署前请按节点核数评估。
-- 验收覆盖、实测数字与尚未覆盖项（真实 Cloudflare 边界需源站部署在 CF 前端后验证）见 [v0.2.9 发布说明](docs/release-notes-0.2.9.md)、[v0.2.8 发布说明](docs/release-notes-0.2.8.md) 与 [v0.2.7 发布说明](docs/release-notes-0.2.7.md)。
+- v0.2.10：Linux 构建改用 mimalloc 并启用立即归还（`mi_option_purge_delay=0`），出站 DATA 帧与重传缓存共享同一 `Bytes`（零拷贝）、目标读直接读入可复用缓冲、lane 读缓冲按协商载荷懒增长；帧格式/流控/调度保持不变。
+- 验收覆盖、实测数字与尚未覆盖项（真实 Cloudflare 边界需源站部署在 CF 前端后验证）见 [v0.2.10 发布说明](docs/release-notes-0.2.10.md)、[v0.2.9 发布说明](docs/release-notes-0.2.9.md)、[v0.2.8 发布说明](docs/release-notes-0.2.8.md) 与 [v0.2.7 发布说明](docs/release-notes-0.2.7.md)。
 
 ## 性能对比
 
@@ -111,9 +112,9 @@ v2node-rust-linux-amd64.tar.gz
 v2node-rust-linux-arm64.tar.gz
 ```
 
-> 当前 v0.2.9 Release 仅提供 **linux-amd64**；arm64 资产暂未提供（后续按需）。
+> 当前 v0.2.10 Release 仅提供 **linux-amd64**；arm64 资产暂未提供（后续按需）。
 
-压缩包内至少包含 `v2node-rust`，可附带 `gen_x25519`、`vless_probe`、`xhttp_gateway`、`config.example.json`。版本号策略：功能/优化发布使用正式语义版本号（如 `0.2.9`）；`-rc` 仅用于漏洞/缺陷修复候选。本地打包示例：
+压缩包内至少包含 `v2node-rust`，可附带 `gen_x25519`、`vless_probe`、`xhttp_gateway`、`config.example.json`。版本号策略：功能/优化发布使用正式语义版本号（如 `0.2.10`）；`-rc` 仅用于漏洞/缺陷修复候选。本地打包示例：
 
 ```bash
 mkdir -p dist
@@ -127,7 +128,7 @@ tar -czf dist/v2node-rust-linux-amd64.tar.gz \
 # 默认仓库是 Mcloud136/v2node-rust；如你的仓库不同请设置
 export V2NODE_RUST_REPO=owner/v2node-rust
 sudo -E bash script/install.sh   # 最新版
-sudo -E bash script/install.sh 0.2.9
+sudo -E bash script/install.sh 0.2.10
 ```
 
 若 GitHub 不可达，直接用 `--local` 安装已上传的构建产物。
@@ -138,7 +139,7 @@ sudo -E bash script/install.sh 0.2.9
 v2node-rust              # 管理菜单
 v2node-rust install      # 安装（透传 install.sh 参数）
 v2node-rust update       # 更新到最新版
-v2node-rust update 0.2.9 # 更新到指定版本
+v2node-rust update 0.2.10 # 更新到指定版本
 v2node-rust start|stop|restart|status
 v2node-rust enable|disable
 v2node-rust log
@@ -256,6 +257,7 @@ bash tests/e2e_acme_real.sh
 
 ## 文档
 
+- [v0.2.10 发布说明](docs/release-notes-0.2.10.md)（多路径内存效率：零拷贝帧/读 + Linux mimalloc 立即归还）
 - [v0.2.9 发布说明](docs/release-notes-0.2.9.md)（发送端 Hedge 头部阻塞段自适应竞速）
 - [v0.2.8 发布说明](docs/release-notes-0.2.8.md)（多路径 lane 上限 8、10 MiB/会话预留、空闲最后 lane 5 s TTL）
 - [v0.2.7 发布说明](docs/release-notes-0.2.7.md)（VLESS command 3 多路径隧道）
